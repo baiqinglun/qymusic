@@ -36,6 +36,8 @@ class AudioEffectsTest {
             AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT),
             split,
             rotation,
+            ChannelRenderer(),
+            ChannelEffectsState.NEUTRAL,
         )
 
         assertEquals(0, buffer.position())
@@ -69,6 +71,8 @@ class AudioEffectsTest {
             AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_24BIT),
             split,
             rotation,
+            ChannelRenderer(),
+            ChannelEffectsState.NEUTRAL,
         )
 
         assertEquals(0, buffer.position())
@@ -122,6 +126,8 @@ class AudioEffectsTest {
             AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_16BIT),
             split,
             rotation,
+            ChannelRenderer(),
+            ChannelEffectsState.NEUTRAL,
         )
 
         val after = ByteArray(buffer.remaining()).also { buffer.duplicate().get(it) }

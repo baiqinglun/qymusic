@@ -173,6 +173,7 @@ fun QYMusicApp(
     val audioEffectStatus by viewModel.audioEffectStatus.collectAsState()
     val audioSinkStatus by viewModel.audioSinkStatus.collectAsState()
     val rotationState by viewModel.rotationState.collectAsState()
+    val channelEffectsState by viewModel.channelEffectsState.collectAsState()
     val rangeStats by viewModel.rangeStats.collectAsState()
     val playlists by viewModel.playlists.collectAsState()
     val playlistCovers by viewModel.playlistCovers.collectAsState()
@@ -1015,6 +1016,9 @@ fun QYMusicApp(
             onLoudnessGainChange = viewModel::setLoudnessGain,
             onReverbPresetChange = viewModel::setReverbPreset,
             onReverbLevelChange = viewModel::setReverbLevel,
+            onReverbCustomChange = viewModel::setReverbCustomEnabled,
+            onReverbAdvancedChange = viewModel::setReverbAdvanced,
+            onSoundPresetChange = viewModel::setSoundPreset,
                         onOpenDownloadSettings = {
                             downloadSettingsReturnName = AppScreen.SETTINGS.name
                             appScreenName = AppScreen.DOWNLOAD_SETTINGS.name
@@ -1524,6 +1528,14 @@ fun QYMusicApp(
             onLoudnessGainChange = viewModel::setLoudnessGain,
             onReverbPresetChange = viewModel::setReverbPreset,
             onReverbLevelChange = viewModel::setReverbLevel,
+            onReverbCustomChange = viewModel::setReverbCustomEnabled,
+            onReverbAdvancedChange = viewModel::setReverbAdvanced,
+            onSoundPresetChange = viewModel::setSoundPreset,
+            channelState = channelEffectsState,
+            onChannelPanChange = viewModel::setChannelPan,
+            onStereoWidthChange = viewModel::setStereoWidth,
+            onCrossfeedChange = viewModel::setCrossfeedStrength,
+            onMonoChange = viewModel::setMonoEnabled,
             onStartSleepTimer = viewModel::startSleepTimer,
             onStartSleepTimerAtTrackEnd = viewModel::startSleepTimerAtTrackEnd,
             onCancelSleepTimer = viewModel::cancelSleepTimer,

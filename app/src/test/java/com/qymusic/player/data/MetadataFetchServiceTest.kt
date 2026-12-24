@@ -264,4 +264,80 @@ class MetadataFetchServiceTest {
         assertNull(bundle.lyrics)
         assertNull(bundle.cover)
     }
+
+    @Test
+    fun `多源歌词候选每个源各上报一条，空源与空结果被跳过`() = runBlocking {
+        val a = plugin("a", lyrics = true, covers = false)
+        val b = plugin("b", lyrics = true, covers = false)
+        val c = plugin("c", lyrics = true, covers = false)
+        val d = plugin("d", lyrics = true, covers = false)
+        val invoker = FakeInvoker(
+            plugins = listOf(a, b, c, d),
+            results = mapOf(
+                "a:getLyrics" to lyricPayload("[00:01.00]甲源歌词", wordLevel = false),
+                // b 返回空数组，应被跳过
+                "b:getLyrics" to JSONArray(),
+                // c 没有歌词能力对应的返回，应为 null，同样跳过
+                "c:getLyrics" to null,
+                "d:getLyrics" to lyricPayload("[00:03.00]丁源歌词", wordLevel = true),
+            ),
+        )
+        val options = mutableListOf<LyricsOption>()
+        service(invoker).collectLyricOptions(song) { options.add(it) }
+        assertEquals(listOf("a", "d"), options.map(LyricsOption::sourceName))
+        assertEquals(false, options[0].wordLevel)
+        assertEquals(true, options[1].wordLevel)
+        assertEquals("测试", options[0].matchTitle)
+        assertTrue(options[0].lrcText.contains("[00:01.00]甲源歌词"))
+    }
+
+    @Test
+    fun `多源歌词候选收集不因单源失败中断`() = runBlocking {
+        val a = plugin("a", lyrics = true, covers = false)
+        val b = plugin("b", lyrics = true, covers = false)
+        val invoker = FakeInvoker(
+            plugins = listOf(a, b),
+            results = mapOf(
+                "a:getLyrics" to lyricPayload(),
+                "b:getLyrics" to lyricPayload("[00:02.00]乙源歌词"),
+            ),
+        )
+        val options = mutableListOf<LyricsOption>()
+        service(invoker).collectLyricOptions(song) { options.add(it) }
+        assertEquals(2, options.size)
+    }
+
+    @Test
+    fun `候选展示字段解析 tags 与首句预览`() {
+        val enhanced = JSONObject()
+            .put("type", "rawEnhancedLrc")
+            .put(
+                "tags",
+                JSONObject().put("ti", "晴天").put("ar", "周杰伦").put("al", "叶惠美"),
+            )
+            .put(
+                "rawEnhancedLrc",
+                "[ti:元数据行]\n[00:12.34]<00:12.34>现<00:12.50>在\n[00:15.00]第二句\n",
+            )
+        assertEquals("晴天", LyricResultParser.candidateTitle(enhanced))
+        assertEquals("周杰伦", LyricResultParser.candidateArtist(enhanced))
+        assertEquals("现在", LyricResultParser.previewLine(enhanced))
+
+        val structured = JSONObject()
+            .put("type", "structured")
+            .put("tags", JSONObject().put("ti", "歌"))
+            .put(
+                "original",
+                JSONArray()
+                    .put(JSONArray().put(1000L).put(2000L).put("第一句"))
+                    .put(
+                        JSONArray().put(3000L).put(4000L).put(
+                            JSONArray()
+                                .put(JSONArray().put(3000L).put(3300L).put("你"))
+                                .put(JSONArray().put(3300L).put(3600L).put("好")),
+                        ),
+                    ),
+            )
+        assertEquals("第一句", LyricResultParser.previewLine(structured))
+    }
 }

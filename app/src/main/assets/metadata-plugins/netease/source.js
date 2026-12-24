@@ -117,6 +117,84 @@ function __pickSong(request) {
   return __bestMatch(candidates, song.title, song.artist, song.duration || 0);
 }
 
+/* ---- 逐字歌词（yrc）→ 增强型 LRC ---- */
+
+function __msToLrcTime(ms) {
+  ms = Math.max(0, Math.round(ms));
+  var m = Math.floor(ms / 60000);
+  var s = Math.floor((ms % 60000) / 1000);
+  var cs = Math.floor((ms % 1000) / 10);
+  var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
+  return pad(m) + ':' + pad(s) + '.' + pad(cs);
+}
+
+/* 逐行翻译按毫秒建索引，供 yrc 行精确对齐 */
+function __tlyricMsMap(translation) {
+  var map = {};
+  String(translation || '').split(/\r?\n/).forEach(function (line) {
+    var m = line.match(/^\s*\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\](.*)$/);
+    if (!m) return;
+    var frac = m[3] || '';
+    while (frac.length < 3) frac += '0';
+    var text = m[4].trim();
+    if (!text) return;
+    var key = parseInt(m[1], 10) * 60000 + parseInt(m[2], 10) * 1000 + parseInt(frac, 10);
+    if (!map[key]) map[key] = text;
+  });
+  return map;
+}
+
+function __yrcToLrc(yrc, translation) {
+  var trans = __tlyricMsMap(translation);
+  var out = [];
+  String(yrc || '').split(/\r?\n/).forEach(function (line) {
+    line = line.trim();
+    if (!line) return;
+    var head = line.match(/^\[(\d+),(\d+)\](.*)$/);
+    if (head) {
+      /* 词轴行：[start,dur](wordStart,wordDur,0)文本… → [mm:ss.xx]<mm:ss.xx>文本… */
+      var start = parseInt(head[1], 10);
+      var body = head[3] || '';
+      var enhanced = '';
+      var wordRe = /\((\d+),(\d+),\d+\)([^(]*)/g;
+      var wm;
+      while ((wm = wordRe.exec(body)) !== null) {
+        enhanced += '<' + __msToLrcTime(parseInt(wm[1], 10)) + '>' + wm[3];
+      }
+      if (!enhanced) return;
+      out.push('[' + __msToLrcTime(start) + ']' + enhanced);
+      var t = trans[start];
+      if (t) out.push('[' + __msToLrcTime(start) + ']' + t);
+      return;
+    }
+    /* 元数据/制作信息行（JSON 格式）：转成普通文本行保留 */
+    try {
+      var meta = JSON.parse(line);
+      if (meta && typeof meta.t === 'number' && meta.c) {
+        var text = meta.c.map(function (part) { return part.tx || ''; }).join('').trim();
+        if (text) out.push('[' + __msToLrcTime(meta.t) + ']' + text);
+      }
+    } catch (error) { /* 既不是词轴行也不是 JSON，跳过 */ }
+  });
+  return out.length ? out.join('\n') + '\n' : '';
+}
+
+/* v1 接口的普通 lrc 里制作信息是 JSON 行，转成普通带时间轴的文本行 */
+function __normalizeV1Lrc(lrc) {
+  return String(lrc || '').split(/\r?\n/).map(function (line) {
+    var trimmed = line.trim();
+    if (!trimmed) return line;
+    try {
+      var meta = JSON.parse(trimmed);
+      if (meta && typeof meta.t === 'number' && meta.c) {
+        var text = meta.c.map(function (part) { return part.tx || ''; }).join('').trim();
+        if (text) return '[' + __msToLrcTime(meta.t) + ']' + text;
+      }
+    } catch (error) { /* 普通行原样保留 */ }
+    return line;
+  }).join('\n');
+}
+
 function searchSongs(request) {
   var pageSize = request.pageSize || 20;
   return __searchSongs(request.keyword || '', request.page || 1, pageSize);
@@ -126,17 +204,47 @@ function getLyrics(request) {
   var song = request.song || {};
   var match = __pickSong(request);
   if (!match) return [];
+  var tags = {
+    ti: match.title || song.title || '',
+    ar: match.artist || song.artist || '',
+    al: match.album || song.album || ''
+  };
+
+  /* v1 接口：有 yrc 字段的歌返回逐字歌词，没有时 lrc 为普通歌词 */
+  try {
+    var v1 = __httpJson(
+      'https://music.163.com/api/song/lyric/v1?id=' + __esc(match.id) +
+      '&_nmclfl=1&lv=-1&kv=-1&tv=-1&rv=-1&yv=-1'
+    );
+    if (v1 && typeof v1.code === 'number' && v1.code !== 200) v1 = null;
+    if (v1) {
+      var yrc = (v1.yrc && v1.yrc.lyric) || '';
+      if (yrc) {
+        var enhanced = __yrcToLrc(yrc, (v1.tlyric && v1.tlyric.lyric) || '');
+        if (enhanced) {
+          return [{ type: 'rawEnhancedLrc', tags: tags, rawEnhancedLrc: enhanced }];
+        }
+      }
+      var lrcV1 = (v1.lrc && v1.lrc.lyric) || '';
+      if (lrcV1) {
+        return [{
+          type: 'rawPlainLrc',
+          tags: tags,
+          rawPlainLrc: __mergeTranslation(__normalizeV1Lrc(lrcV1), (v1.tlyric && v1.tlyric.lyric) || '')
+        }];
+      }
+    }
+  } catch (error) {
+    /* v1 不可用时退回老接口 */
+  }
+
   var lyric = __httpJson(
     'https://music.163.com/api/song/lyric?id=' + __esc(match.id) + '&lv=1&kv=1&tv=-1'
   );
   var original = (lyric && lyric.lrc && lyric.lrc.lyric) || '';
   if (!original) return [];
   var merged = __mergeTranslation(original, (lyric.tlyric && lyric.tlyric.lyric) || '');
-  return [{
-    type: 'rawPlainLrc',
-    tags: { ti: match.title || song.title || '', ar: match.artist || song.artist || '', al: match.album || song.album || '' },
-    rawPlainLrc: merged
-  }];
+  return [{ type: 'rawPlainLrc', tags: tags, rawPlainLrc: merged }];
 }
 
 function searchCovers(request) {

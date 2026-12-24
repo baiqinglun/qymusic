@@ -88,6 +88,10 @@ import com.qymusic.player.playback.MIN_PITCH_SEMITONES
 import com.qymusic.player.playback.MIN_PLAYBACK_SPEED
 import com.qymusic.player.playback.PlaybackMode
 import com.qymusic.player.playback.ReverbPreset
+import com.qymusic.player.playback.ReverbAdvanced
+import com.qymusic.player.playback.SoundPreset
+import com.qymusic.player.playback.ChannelEffectsController
+import com.qymusic.player.playback.ChannelEffectsState
 import com.qymusic.player.playback.PlaybackService
 import com.qymusic.player.playback.VocalSplitController
 import com.qymusic.player.playback.VocalSplitMode
@@ -295,6 +299,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     /** 循环声道（8D 环绕）状态。 */
     private val _rotationState = MutableStateFlow(RotatingChannelController.processor.state)
     val rotationState: StateFlow<RotationUiState> = _rotationState.asStateFlow()
+
+    /** 声道效果（平衡/展宽/交叉馈送/单声道）状态，与 8D 环绕同族。 */
+    private val _channelEffectsState = MutableStateFlow(ChannelEffectsController.state)
+    val channelEffectsState: StateFlow<ChannelEffectsState> = _channelEffectsState.asStateFlow()
 
     private val _folders = MutableStateFlow(folderStore.load())
     val folders: StateFlow<List<MusicFolder>> = _folders.asStateFlow()
@@ -566,6 +574,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     init {
         connectToPlaybackService()
         startPositionTicker()
+        upgradeFolderPermissions()
         viewModelScope.launch {
             karaokePlayer.state.collect { state ->
                 karaokeRecorder.attachPlaybackAudioSession(state.audioSessionId)
@@ -664,10 +673,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addFolder(uri: Uri) {
+        // 必须同时持久化读+写：标签编辑要写回音频文件，只拿读权限
+        // 会让保存时报 SecurityException
         runCatching {
             app.contentResolver.takePersistableUriPermission(
                 uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
         }
 
@@ -683,11 +695,26 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         rescan()
     }
 
+    /** 启动时给老版本添加的目录补持久化写权限（只读授权的目录会失败，静默跳过）。 */
+    private fun upgradeFolderPermissions() {
+        val resolver = app.contentResolver
+        _folders.value.forEach { folder ->
+            runCatching {
+                resolver.takePersistableUriPermission(
+                    folder.uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+        }
+    }
+
     fun removeFolder(folder: MusicFolder) {
         runCatching {
             app.contentResolver.releasePersistableUriPermission(
                 folder.uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
         }
         val updated = _folders.value.filterNot { it.uri == folder.uri }
@@ -1590,12 +1617,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         cancelClipPlayback()
-        if (activeController.currentPosition > PREVIOUS_RESTART_THRESHOLD_MS) {
-            activeController.seekTo(0L)
-        } else if (activeController.hasPreviousMediaItem()) {
+        if (activeController.hasPreviousMediaItem()) {
+            // 点击上一首始终直接切歌，不再"超过 3 秒先回本曲开头"
             activeController.seekToPreviousMediaItem()
         } else {
-            // 第一首且播放未超过 3 秒：没有上一首可切，回到本曲开头重新播
+            // 已是队列第一首：没有上一首可切，回到本曲开头重新播
             activeController.seekTo(0L)
         }
     }
@@ -1963,6 +1989,45 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         _rotationState.value = updated
     }
 
+    // ---- 声道效果（平衡/展宽/交叉馈送/单声道）：与 8D 环绕同族的 PCM 效果 ----
+
+    /** 声道平衡：-1 左偏 .. +1 右偏。 */
+    fun setChannelPan(pan: Float) {
+        updateChannelEffects { it.copy(pan = pan) }
+    }
+
+    /** 立体声展宽：0 收拢 .. 2 最大展宽，1 = 原声。 */
+    fun setStereoWidth(width: Float) {
+        updateChannelEffects { it.copy(stereoWidth = width) }
+    }
+
+    /** 耳机交叉馈送强度：0 关闭 .. 1 满档。 */
+    fun setCrossfeedStrength(strength: Float) {
+        updateChannelEffects { it.copy(crossfeedStrength = strength) }
+    }
+
+    /** 单声道输出开关。 */
+    fun setMonoEnabled(enabled: Boolean) {
+        updateChannelEffects { it.copy(monoEnabled = enabled) }
+    }
+
+    private fun updateChannelEffects(transform: (ChannelEffectsState) -> ChannelEffectsState) {
+        ChannelEffectsController.update(transform)
+        _channelEffectsState.value = ChannelEffectsController.state
+    }
+
+    // ---- 混响自定义层 ----
+
+    /** 开关混响高级参数层；开启后滑条覆盖混响预设的烘焙值。 */
+    fun setReverbCustomEnabled(enabled: Boolean) {
+        equalizerController.setReverbCustomEnabled(enabled)
+    }
+
+    /** 更新混响高级参数（UI 改任一滑条后传回完整副本）。 */
+    fun setReverbAdvanced(advanced: ReverbAdvanced) {
+        equalizerController.setReverbAdvanced(advanced)
+    }
+
     /** 倒计时到点后自动暂停播放。 */
     fun startSleepTimer(minutes: Int) {
         if (minutes <= 0) {
@@ -2269,6 +2334,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setReverbLevel(level: Int) {
         equalizerController.setReverbLevel(level)
+    }
+
+    /** 套用官方音效预设；null 表示清除选中（手动自定义）。 */
+    fun setSoundPreset(preset: SoundPreset?) {
+        if (preset == null) {
+            equalizerController.applySoundPresetSelectedOff()
+        } else {
+            equalizerController.applySoundPreset(preset)
+        }
     }
 
     /**
@@ -3535,7 +3609,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         const val PLAYBACK_FADE_STEPS = 12
         const val PLAYBACK_FADE_STEP_MS = 20L
         const val PLAYBACK_FADE_MIN_VOLUME = 0.001f
-        const val PREVIOUS_RESTART_THRESHOLD_MS = 3_000L
         const val MAX_LISTENING_STEP_MS = 1_500L
         const val LISTENING_FLUSH_MS = 5_000L
         const val ARTWORK_LOAD_CONCURRENCY = 3

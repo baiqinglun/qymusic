@@ -25,6 +25,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
@@ -34,7 +35,9 @@ import com.qymusic.player.R
 import com.qymusic.player.playback.EqualizerUiState
 import com.qymusic.player.playback.MAX_REVERB_LEVEL
 import com.qymusic.player.playback.MIN_REVERB_LEVEL
+import com.qymusic.player.playback.ReverbAdvanced
 import com.qymusic.player.playback.ReverbPreset
+import com.qymusic.player.playback.SoundPreset
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -49,6 +52,9 @@ fun EqualizerControls(
     onLoudnessGainChange: (Int) -> Unit,
     onReverbPresetChange: (ReverbPreset) -> Unit,
     onReverbLevelChange: (Int) -> Unit,
+    onReverbCustomChange: (Boolean) -> Unit,
+    onReverbAdvancedChange: (ReverbAdvanced) -> Unit,
+    onSoundPresetChange: (SoundPreset?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -82,18 +88,29 @@ fun EqualizerControls(
         }
 
         if (state.enabled) {
+            // 官方音效：一键组合 EQ 曲线 + 低音/环绕/响度/混响，放在最上面方便直达。
             Text(
-                text = stringResource(R.string.equalizer_preset),
+                text = stringResource(R.string.sound_effect_title),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(state.presets) { preset ->
-                    val index = state.presets.indexOf(preset)
+                item {
                     FilterChip(
-                        selected = state.selectedPreset == index,
-                        onClick = { onPresetChange(index) },
-                        label = { Text(text = preset) },
+                        selected = state.selectedSoundPreset == null,
+                        onClick = { onSoundPresetChange(null) },
+                        label = { Text(text = stringResource(R.string.sound_preset_off)) },
+                    )
+                }
+                items(SoundPreset.entries) { preset ->
+                    val description = stringResource(preset.descriptionRes)
+                    FilterChip(
+                        selected = state.selectedSoundPreset == preset,
+                        onClick = { onSoundPresetChange(preset) },
+                        label = { Text(text = stringResource(preset.labelRes)) },
+                        modifier = Modifier.semantics {
+                            contentDescription = description
+                        },
                     )
                 }
             }
@@ -180,10 +197,126 @@ fun EqualizerControls(
                         onValueChange = { value -> onReverbLevelChange(value.toInt()) },
                     )
                 }
+
+                // 混响自定义层：预设给整体空间感，高级参数逐项覆盖细节。
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.reverb_custom),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    MorphSwitch(
+                        checked = state.reverbCustomEnabled,
+                        onCheckedChange = onReverbCustomChange,
+                    )
+                }
+                state.reverbAdvanced?.let { advanced ->
+                    QyRowSlider(
+                        label = stringResource(R.string.reverb_room_level),
+                        value = advanced.roomLevelMb.toFloat(),
+                        valueRange = ReverbAdvanced.MIN_LEVEL_MB.toFloat()..
+                            ReverbAdvanced.MAX_LEVEL_MB.toFloat(),
+                        valueFormatter = ::formatReverbLevelMb,
+                        onValueChange = { value ->
+                            onReverbAdvancedChange(advanced.copy(roomLevelMb = value.roundToInt()))
+                        },
+                    )
+                    QyRowSlider(
+                        label = stringResource(R.string.reverb_room_hf_level),
+                        value = advanced.roomHfLevelMb.toFloat(),
+                        valueRange = ReverbAdvanced.MIN_LEVEL_MB.toFloat()..
+                            ReverbAdvanced.MAX_LEVEL_MB.toFloat(),
+                        valueFormatter = ::formatReverbLevelMb,
+                        onValueChange = { value ->
+                            onReverbAdvancedChange(advanced.copy(roomHfLevelMb = value.roundToInt()))
+                        },
+                    )
+                    QyRowSlider(
+                        label = stringResource(R.string.reverb_decay_time),
+                        value = advanced.decayTimeMs.toFloat(),
+                        valueRange = ReverbAdvanced.MIN_DECAY_TIME_MS.toFloat()..
+                            ReverbAdvanced.MAX_DECAY_TIME_MS.toFloat(),
+                        valueFormatter = { value -> "%.1f s".format(value / 1000f) },
+                        onValueChange = { value ->
+                            onReverbAdvancedChange(advanced.copy(decayTimeMs = value.roundToInt()))
+                        },
+                    )
+                    QyRowSlider(
+                        label = stringResource(R.string.reverb_decay_hf_ratio),
+                        value = advanced.decayHfRatio.toFloat(),
+                        valueRange = ReverbAdvanced.MIN_HF_RATIO.toFloat()..
+                            ReverbAdvanced.MAX_HF_RATIO.toFloat(),
+                        valueFormatter = { value -> "×%.1f".format(value / 1000f) },
+                        onValueChange = { value ->
+                            onReverbAdvancedChange(advanced.copy(decayHfRatio = value.roundToInt()))
+                        },
+                    )
+                    QyRowSlider(
+                        label = stringResource(R.string.reverb_reflections_level),
+                        value = advanced.reflectionsLevelMb.toFloat(),
+                        valueRange = ReverbAdvanced.MIN_LEVEL_MB.toFloat()..
+                            ReverbAdvanced.MAX_LEVEL_MB.toFloat(),
+                        valueFormatter = ::formatReverbLevelMb,
+                        onValueChange = { value ->
+                            onReverbAdvancedChange(
+                                advanced.copy(reflectionsLevelMb = value.roundToInt()),
+                            )
+                        },
+                    )
+                    QyRowSlider(
+                        label = stringResource(R.string.reverb_reflections_delay),
+                        value = advanced.reflectionsDelayMs.toFloat(),
+                        valueRange = ReverbAdvanced.MIN_REFLECTIONS_DELAY_MS.toFloat()..
+                            ReverbAdvanced.MAX_REFLECTIONS_DELAY_MS.toFloat(),
+                        valueFormatter = { value -> "${value.roundToInt()} ms" },
+                        onValueChange = { value ->
+                            onReverbAdvancedChange(
+                                advanced.copy(reflectionsDelayMs = value.roundToInt()),
+                            )
+                        },
+                    )
+                    QyRowSlider(
+                        label = stringResource(R.string.reverb_reverb_delay),
+                        value = advanced.reverbDelayMs.toFloat(),
+                        valueRange = ReverbAdvanced.MIN_REVERB_DELAY_MS.toFloat()..
+                            ReverbAdvanced.MAX_REVERB_DELAY_MS.toFloat(),
+                        valueFormatter = { value -> "${value.roundToInt()} ms" },
+                        onValueChange = { value ->
+                            onReverbAdvancedChange(advanced.copy(reverbDelayMs = value.roundToInt()))
+                        },
+                    )
+                    QyRowSlider(
+                        label = stringResource(R.string.reverb_diffusion),
+                        value = advanced.diffusion.toFloat(),
+                        valueRange = ReverbAdvanced.MIN_PERMILLE.toFloat()..
+                            ReverbAdvanced.MAX_PERMILLE.toFloat(),
+                        valueFormatter = { value -> "${value.roundToInt()}%" },
+                        onValueChange = { value ->
+                            onReverbAdvancedChange(advanced.copy(diffusion = value.roundToInt()))
+                        },
+                    )
+                    QyRowSlider(
+                        label = stringResource(R.string.reverb_density),
+                        value = advanced.density.toFloat(),
+                        valueRange = ReverbAdvanced.MIN_PERMILLE.toFloat()..
+                            ReverbAdvanced.MAX_PERMILLE.toFloat(),
+                        valueFormatter = { value -> "${value.roundToInt()}%" },
+                        onValueChange = { value ->
+                            onReverbAdvancedChange(advanced.copy(density = value.roundToInt()))
+                        },
+                    )
+                }
             }
         }
     }
 }
+
+/** 毫贝按 dB 展示（负值表示衰减）。 */
+private fun formatReverbLevelMb(value: Float): String = "%.1f dB".format(value / 100f)
 
 @Composable
 private fun reverbPresetLabel(preset: ReverbPreset): String = stringResource(

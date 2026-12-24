@@ -21,6 +21,18 @@ data class FetchedCover(
     val sourceName: String,
 )
 
+/** 单个音源匹配出的歌词选项（标签页多源挑选用）。 */
+data class LyricsOption(
+    val sourceName: String,
+    val wordLevel: Boolean,
+    val lrcText: String,
+    /** 候选自带 tags 里的歌名 / 歌手，用于列表展示。 */
+    val matchTitle: String,
+    val matchArtist: String,
+    /** 首句有效歌词行预览。 */
+    val preview: String,
+)
+
 /** 各字段聚合结果：同名字段来自最先成功的源（优先级高者优先）。 */
 data class MetadataBundle(
     val lyrics: FetchedLyrics? = null,
@@ -166,6 +178,52 @@ class MetadataFetchService(
             "聚合结果 歌词=${bundle.lyrics?.sourceName} 封面=${bundle.cover?.sourceName}",
         )
         return bundle
+    }
+
+    /**
+     * 参与歌词匹配的源名列表（按优先级序）：挑选弹窗用它预先铺满全部源 tab。
+     */
+    fun lyricsPluginNames(): List<String> =
+        manager.enabledPlugins()
+            .filter(MetadataPlugin::supportsLyrics)
+            .map(MetadataPlugin::name)
+
+    /**
+     * 多源歌词候选收集（标签页「抓取歌词」用）：逐个遍历启用的歌词插件，
+     * 每个源挑出一条最符合逐字偏好的候选（该源没有符合的则回退另一类型的第一条），
+     * 每拿到一个源就通过 [onOption] 上报，供界面边收集边展示。
+     * 单源调用失败只跳过，不影响后续源；WebView 运行时要求串行，这里不做并发。
+     */
+    suspend fun collectLyricOptions(
+        song: LxMusicSong,
+        onOption: (LyricsOption) -> Unit,
+    ) {
+        val pluginRequest = buildSongRequest(song)
+        for (plugin in manager.enabledPlugins()) {
+            if (!plugin.supportsLyrics) continue
+            val raw = runCatching {
+                withTimeout(PLUGIN_TIMEOUT_MS) {
+                    manager.invoke(plugin, "getLyrics", pluginRequest)
+                }
+            }.onFailure { error ->
+                android.util.Log.w(
+                    LOG_TAG,
+                    "歌词插件 ${plugin.name} 调用失败: ${error.message}",
+                )
+            }.getOrNull() ?: continue
+            val candidate = LyricResultParser.pickCandidate(raw, preferWordLevel) ?: continue
+            val lrc = LyricResultParser.toLrc(candidate) ?: continue
+            onOption(
+                LyricsOption(
+                    sourceName = plugin.name,
+                    wordLevel = LyricResultParser.isWordLevel(candidate),
+                    lrcText = lrc,
+                    matchTitle = LyricResultParser.candidateTitle(candidate),
+                    matchArtist = LyricResultParser.candidateArtist(candidate),
+                    preview = LyricResultParser.previewLine(candidate),
+                ),
+            )
+        }
     }
 
     /**
@@ -471,6 +529,53 @@ object LyricResultParser {
         "rawEnhancedLrc", "structured" -> true
         else -> candidate.optString("rawEnhancedLrc").isNotBlank()
     }
+
+    /** 候选 tags 里的歌名（多源挑选列表展示用）。 */
+    fun candidateTitle(candidate: JSONObject): String =
+        candidate.optJSONObject("tags")?.optString("ti").orEmpty()
+
+    /** 候选 tags 里的歌手（多源挑选列表展示用）。 */
+    fun candidateArtist(candidate: JSONObject): String =
+        candidate.optJSONObject("tags")?.optString("ar").orEmpty()
+
+    /** 首句有效歌词行（去掉时间戳与行内逐字标记），找不到返回空串。 */
+    fun previewLine(candidate: JSONObject): String {
+        val lines: List<String> = when (candidate.optString("type")) {
+            "structured" -> {
+                val original = candidate.optJSONArray("original") ?: return ""
+                buildList {
+                    for (index in 0 until original.length()) {
+                        val line = original.optJSONArray(index) ?: continue
+                        when (val payload = line.opt(2)) {
+                            is String -> add(payload)
+                            is JSONArray -> buildString {
+                                for (wordIndex in 0 until payload.length()) {
+                                    val word = payload.optJSONArray(wordIndex) ?: continue
+                                    append(word.optString(2))
+                                }
+                            }.let(::add)
+                            else -> add("")
+                        }
+                    }
+                }
+            }
+            else -> {
+                val raw = candidate.optString("rawEnhancedLrc")
+                    .ifBlank { candidate.optString("rawPlainLrc") }
+                    .ifBlank { candidate.optString("raw") }
+                raw.lines()
+            }
+        }
+        return lines.firstOrNull { line -> stripLineMarkup(line).isNotBlank() }
+            ?.let(::stripLineMarkup)
+            .orEmpty()
+    }
+
+    /** 去掉行首标签 / 时间戳组与行内逐字标记。 */
+    private fun stripLineMarkup(line: String): String = line
+        .replace(Regex("<[^>]*>"), "")
+        .replace(Regex("^\\[[^\\]]*](\\s*\\[[^\\]]*])*"), "")
+        .trim()
 
     fun toLrc(candidate: JSONObject): String? {
         val header = buildHeader(candidate)

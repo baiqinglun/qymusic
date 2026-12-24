@@ -461,89 +461,110 @@ class PlatformPlaylistClient(private val deviceGuid: String) {
 
     private fun fetchQqCreatedPlaylists(account: PlatformAccount): List<PlatformPlaylist> {
         val uin = account.userId
-        val params = mapOf(
-            "hostUin" to "0",
-            "hostuin" to uin,
-            "sin" to "0",
-            "size" to "300",
-            "g_tk" to qqGtk(account),
-            "loginUin" to uin,
-            "format" to "json",
-            "inCharset" to "utf8",
-            "outCharset" to "utf-8",
-            "notice" to "0",
-            "platform" to "yqq.json",
-            "needNewCode" to "0",
-        )
-        val response = LxHttpClient.execute(
-            url = "https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?" + encodeQuery(params),
-            options = JSONObject()
-                .put("method", "GET")
-                .put("timeout", DEFAULT_TIMEOUT_MS)
-                .put("headers", qqHeaders(account, "https://y.qq.com/portal/profile.html")),
-        )
-        ensureSuccess(response, "拉取QQ音乐歌单")
-        val data = JSONObject(response.body).optJSONObject("data") ?: JSONObject()
-        val array = data.optJSONArray("disslist") ?: JSONArray()
-        return buildList {
-            for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                val id = firstText(item, "dirid", "dissid", "tid").takeIf(String::isNotBlank) ?: continue
-                add(
-                    PlatformPlaylist(
-                        platform = BuiltinMusicSource.QQ,
-                        id = id,
-                        name = cleanText(firstText(item, "diss_name", "dissname", "name")).ifBlank { "未命名歌单" },
-                        coverUrl = firstText(item, "diss_cover", "imgurl", "logo", "pic").takeIf(String::isNotBlank),
-                        trackCount = firstInt(item, "song_cnt", "songcount", "song_count"),
-                        collected = false,
-                    ),
+        val playlists = buildList {
+            // 单页上限按官网 100 传（实测 size>100 服务端可能截断），翻页到不满页为止。
+            var offset = 0
+            while (offset < QQ_PLAYLIST_PAGE_LIMIT) {
+                val params = mapOf(
+                    "hostUin" to "0",
+                    "hostuin" to uin,
+                    "sin" to offset.toString(),
+                    "size" to QQ_PLAYLIST_PAGE_SIZE.toString(),
+                    "g_tk" to qqGtk(account),
+                    "loginUin" to uin,
+                    "format" to "json",
+                    "inCharset" to "utf8",
+                    "outCharset" to "utf-8",
+                    "notice" to "0",
+                    "platform" to "yqq.json",
+                    "needNewCode" to "0",
                 )
+                val response = LxHttpClient.execute(
+                    url = "https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?" + encodeQuery(params),
+                    options = JSONObject()
+                        .put("method", "GET")
+                        .put("timeout", DEFAULT_TIMEOUT_MS)
+                        .put("headers", qqHeaders(account, "https://y.qq.com/portal/profile.html")),
+                )
+                ensureSuccess(response, "拉取QQ音乐歌单")
+                val data = JSONObject(response.body).optJSONObject("data") ?: JSONObject()
+                val array = data.optJSONArray("disslist") ?: JSONArray()
+                if (array.length() == 0) break
+                for (index in 0 until array.length()) {
+                    val item = array.optJSONObject(index) ?: continue
+                    // 真实歌单 id 是 tid；dirid 是用户内递增序号（QZone BGM=205、
+                    // 我喜欢=201 这类魔法值），tid=0 的特殊条目无法拉详情，跳过。
+                    val id = firstText(item, "tid", "dissid").takeIf(String::isNotBlank) ?: continue
+                    if (id == "0") continue
+                    add(
+                        PlatformPlaylist(
+                            platform = BuiltinMusicSource.QQ,
+                            id = id,
+                            name = cleanText(firstText(item, "diss_name", "dissname", "name")).ifBlank { "未命名歌单" },
+                            coverUrl = firstText(item, "diss_cover", "imgurl", "logo", "pic").takeIf(String::isNotBlank),
+                            trackCount = firstInt(item, "song_cnt", "songcount", "song_count"),
+                            collected = false,
+                        ),
+                    )
+                }
+                if (array.length() < QQ_PLAYLIST_PAGE_SIZE) break
+                offset += QQ_PLAYLIST_PAGE_SIZE
             }
         }
+        return playlists.distinctBy { it.id }
     }
 
     private fun fetchQqCollectedPlaylists(account: PlatformAccount): List<PlatformPlaylist> {
         val uin = account.userId
-        val params = mapOf(
-            "ct" to "20",
-            "cid" to "205360956",
-            "userid" to uin,
-            "reqtype" to "3",
-            "sin" to "0",
-            "ein" to "99",
-            "g_tk" to qqGtk(account),
-            "format" to "json",
-        )
-        val response = LxHttpClient.execute(
-            url = "https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg?" + encodeQuery(params),
-            options = JSONObject()
-                .put("method", "GET")
-                .put("timeout", DEFAULT_TIMEOUT_MS)
-                .put("headers", qqHeaders(account, "https://y.qq.com/portal/profile.html")),
-        )
-        if (response.statusCode !in 200..299) return emptyList()
-        val data = runCatching {
-            JSONObject(response.body).optJSONObject("data") ?: JSONObject()
-        }.getOrDefault(JSONObject())
-        if (data.optInt("code", 0) == 4000) return emptyList()
-        val array = data.optJSONArray("cdlist") ?: return emptyList()
-        return buildList {
-            for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                val id = firstText(item, "dissid", "disstid", "tid").takeIf(String::isNotBlank) ?: continue
-                add(
-                    PlatformPlaylist(
-                        platform = BuiltinMusicSource.QQ,
-                        id = id,
-                        name = cleanText(firstText(item, "dissname", "diss_name", "name")).ifBlank { "未命名歌单" },
-                        coverUrl = firstText(item, "logo", "diss_cover", "imgurl", "pic").takeIf(String::isNotBlank),
-                        trackCount = firstInt(item, "song_cnt", "songcount", "song_count"),
-                        collected = true,
-                    ),
+        val playlists = buildList {
+            // 每页 100 条翻页拉全（旧实现只取 sin=0/ein=99，超过 100 个收藏的歌单全丢）。
+            var offset = 0
+            while (offset < QQ_PLAYLIST_PAGE_LIMIT) {
+                val params = mapOf(
+                    "ct" to "20",
+                    "cid" to "205360956",
+                    "userid" to uin,
+                    "reqtype" to "3",
+                    "sin" to offset.toString(),
+                    "ein" to (offset + QQ_PLAYLIST_PAGE_SIZE - 1).toString(),
+                    "g_tk" to qqGtk(account),
+                    "format" to "json",
                 )
+                val response = LxHttpClient.execute(
+                    url = "https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg?" + encodeQuery(params),
+                    options = JSONObject()
+                        .put("method", "GET")
+                        .put("timeout", DEFAULT_TIMEOUT_MS)
+                        .put("headers", qqHeaders(account, "https://y.qq.com/portal/profile.html")),
+                )
+                if (response.statusCode !in 200..299) break
+                val data = runCatching {
+                    JSONObject(response.body).optJSONObject("data") ?: JSONObject()
+                }.getOrDefault(JSONObject())
+                if (data.optInt("code", 0) == 4000) break
+                val array = data.optJSONArray("cdlist") ?: break
+                if (array.length() == 0) break
+                for (index in 0 until array.length()) {
+                    val item = array.optJSONObject(index) ?: continue
+                    // disstid 是全量字符串 id；dissid 在部分接口是截断后的 int，只能兜底。
+                    val id = firstText(item, "disstid", "tid", "dissid").takeIf(String::isNotBlank) ?: continue
+                    if (id == "0") continue
+                    add(
+                        PlatformPlaylist(
+                            platform = BuiltinMusicSource.QQ,
+                            id = id,
+                            name = cleanText(firstText(item, "dissname", "diss_name", "name")).ifBlank { "未命名歌单" },
+                            coverUrl = firstText(item, "logo", "diss_cover", "imgurl", "pic").takeIf(String::isNotBlank),
+                            trackCount = firstInt(item, "song_cnt", "songcount", "song_count"),
+                            collected = true,
+                        ),
+                    )
+                }
+                if (array.length() < QQ_PLAYLIST_PAGE_SIZE) break
+                offset += QQ_PLAYLIST_PAGE_SIZE
             }
         }
+        return playlists.distinctBy { it.id }
     }
 
     private fun fetchQqTracks(account: PlatformAccount, playlist: PlatformPlaylist): List<LxMusicSong> {
@@ -554,8 +575,11 @@ class PlatformPlaylistClient(private val deviceGuid: String) {
             "onlysong" to "0",
             "new_format" to "1",
             "disstid" to playlist.id,
-            "loginUin" to "0",
+            // 带登录 cookie 时必须传 loginUin + g_tk，与网页请求一致，
+            // 否则自己的隐私歌单/「我喜欢」按匿名视角判不可见，cdlist 为空。
+            "loginUin" to account.userId,
             "hostUin" to "0",
+            "g_tk" to qqGtk(account),
             "format" to "json",
             "inCharset" to "utf8",
             "outCharset" to "utf-8",
@@ -1300,6 +1324,10 @@ class PlatformPlaylistClient(private val deviceGuid: String) {
 
     private companion object {
         const val DEFAULT_TIMEOUT_MS = 20_000
+
+        /** QQ 歌单列表分页：官网口径每页 100 条，最多翻 30 页（3000 个）兜底防死循环。 */
+        const val QQ_PLAYLIST_PAGE_SIZE = 100
+        const val QQ_PLAYLIST_PAGE_LIMIT = 3_000
         const val KUGOU_PAGE_SIZE = 100
         const val KUGOU_APPID = "1005"
         const val KUGOU_CLIENTVER = "20489"

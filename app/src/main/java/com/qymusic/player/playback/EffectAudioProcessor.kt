@@ -19,6 +19,7 @@ import java.nio.ByteBuffer
 class EffectAudioProcessor(
     private val vocalSplit: VocalSplitProcessor,
     private val rotation: RotatingChannelProcessor,
+    private val channelRenderer: ChannelRenderer,
 ) : BaseAudioProcessor() {
 
     private var loggedFirstBuffer = false
@@ -40,6 +41,7 @@ class EffectAudioProcessor(
             "标准 AudioProcessor 链：已旁路（仅支持双声道 PCM）"
         }
         if (supported) {
+            channelRenderer.configure(inputAudioFormat.sampleRate)
             vocalSplit.reportConfigured(inputAudioFormat)
             return inputAudioFormat
         }
@@ -57,7 +59,14 @@ class EffectAudioProcessor(
         val output = replaceOutputBuffer(inputBuffer.remaining())
         output.put(inputBuffer)
         output.flip()
-        AudioEffects.apply(output, inputAudioFormat, vocalSplit, rotation)
+        AudioEffects.apply(
+            output,
+            inputAudioFormat,
+            vocalSplit,
+            rotation,
+            channelRenderer,
+            ChannelEffectsController.state,
+        )
     }
 
     override fun onReset() = Unit

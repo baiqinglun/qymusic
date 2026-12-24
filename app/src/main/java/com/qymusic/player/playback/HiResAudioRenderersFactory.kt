@@ -64,7 +64,11 @@ class HiResAudioRenderersFactory(
             .setEnableAudioTrackPlaybackParams(false)
             .setAudioProcessors(
                 arrayOf(
-                    EffectAudioProcessor(vocalSplitProcessor, rotatingProcessor),
+                    EffectAudioProcessor(
+                        vocalSplitProcessor,
+                        rotatingProcessor,
+                        ChannelRenderer(),
+                    ),
                 ),
             )
             .build()

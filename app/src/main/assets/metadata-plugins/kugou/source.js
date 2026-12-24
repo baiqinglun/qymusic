@@ -10,6 +10,15 @@ function __httpJson(url) {
   }));
 }
 
+function __httpJsonRelaxed(url) {
+  try {
+    return __httpJson(url);
+  } catch (error) {
+    /* lyrics.kugou.com 的 https 与 mobilecdn 一样可能不可达，回退 http 重试 */
+    return __httpJson(url.replace('https://', 'http://'));
+  }
+}
+
 function __joinArtists(list) {
   if (!list || !list.length) return '';
   var names = [];
@@ -136,7 +145,7 @@ function getLyrics(request) {
   var durationMs = song.duration || 0;
   if (durationMs > 0) searchUrl += '&duration=' + durationMs;
   if (internal.hash) searchUrl += '&hash=' + __esc(internal.hash);
-  var searchResult = __httpJson(searchUrl);
+  var searchResult = __httpJsonRelaxed(searchUrl);
   var candidates = (searchResult && searchResult.candidates) || [];
   if (!candidates.length) return [];
   candidates.sort(function (a, b) {
@@ -149,10 +158,10 @@ function getLyrics(request) {
 
   var downloadUrl = 'https://lyrics.kugou.com/download?ver=1&client=pc&fmt=krc&charset=utf8&id=' +
     __esc(candidate.id) + '&accesskey=' + __esc(candidate.accesskey || '');
-  var result = __httpJson(downloadUrl);
+  var result = __httpJsonRelaxed(downloadUrl);
   if (!result || String(result.status) !== '200' || !result.content) {
     downloadUrl = downloadUrl.replace('fmt=krc', 'fmt=lrc');
-    result = __httpJson(downloadUrl);
+    result = __httpJsonRelaxed(downloadUrl);
     if (!result || String(result.status) !== '200' || !result.content) return [];
     var plain = Platform.base64.decodeText(result.content);
     if (!plain) return [];

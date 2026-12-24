@@ -23,6 +23,8 @@ object AudioEffects {
         format: AudioProcessor.AudioFormat,
         vocalSplit: VocalSplitProcessor,
         rotation: RotatingChannelProcessor,
+        channelRenderer: ChannelRenderer,
+        channelState: ChannelEffectsState,
     ) {
         if (format == AudioProcessor.AudioFormat.NOT_SET || format.channelCount != 2) return
         if (!buffer.hasRemaining()) return
@@ -30,7 +32,7 @@ object AudioEffects {
         val splitMode = vocalSplit.mode
         val rotationState = rotation.state
         val rotationEnabled = rotationState.enabled
-        if (splitMode == VocalSplitMode.BOTH && !rotationEnabled) return
+        if (splitMode == VocalSplitMode.BOTH && !rotationEnabled && channelState.isNeutral) return
 
         val rotationStep = if (rotationEnabled) {
             rotation.phaseStepFor(rotationState, format.sampleRate)
@@ -47,6 +49,8 @@ object AudioEffects {
                 rotationEnabled,
                 phase,
                 rotationStep,
+                channelRenderer,
+                channelState,
             )
 
             C.ENCODING_PCM_24BIT -> apply24(
@@ -56,6 +60,8 @@ object AudioEffects {
                 rotationEnabled,
                 phase,
                 rotationStep,
+                channelRenderer,
+                channelState,
             )
 
             C.ENCODING_PCM_32BIT -> apply32(
@@ -65,6 +71,8 @@ object AudioEffects {
                 rotationEnabled,
                 phase,
                 rotationStep,
+                channelRenderer,
+                channelState,
             )
 
             C.ENCODING_PCM_16BIT -> apply16(
@@ -74,6 +82,8 @@ object AudioEffects {
                 rotationEnabled,
                 phase,
                 rotationStep,
+                channelRenderer,
+                channelState,
             )
 
             else -> phase
@@ -88,6 +98,8 @@ object AudioEffects {
         rotationEnabled: Boolean,
         phase: Double,
         rotationStep: Double,
+        channelRenderer: ChannelRenderer,
+        channelState: ChannelEffectsState,
     ): Double {
         val samples = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
         val sampleCount = samples.remaining()
@@ -102,6 +114,8 @@ object AudioEffects {
                 splitMode,
                 rotation,
                 rotationEnabled,
+                channelRenderer,
+                channelState,
                 scratch[i].toFloat(),
                 scratch[i + 1].toFloat(),
                 nextPhase,
@@ -126,6 +140,8 @@ object AudioEffects {
         rotationEnabled: Boolean,
         phase: Double,
         rotationStep: Double,
+        channelRenderer: ChannelRenderer,
+        channelState: ChannelEffectsState,
     ): Double {
         val start = buffer.position()
         val byteCount = buffer.remaining()
@@ -142,6 +158,8 @@ object AudioEffects {
                 splitMode,
                 rotation,
                 rotationEnabled,
+                channelRenderer,
+                channelState,
                 left,
                 right,
                 nextPhase,
@@ -166,6 +184,8 @@ object AudioEffects {
         rotationEnabled: Boolean,
         phase: Double,
         rotationStep: Double,
+        channelRenderer: ChannelRenderer,
+        channelState: ChannelEffectsState,
     ): Double {
         val samples = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
         val sampleCount = samples.remaining()
@@ -180,6 +200,8 @@ object AudioEffects {
                 splitMode,
                 rotation,
                 rotationEnabled,
+                channelRenderer,
+                channelState,
                 scratch[i] / FULL_SCALE_32,
                 scratch[i + 1] / FULL_SCALE_32,
                 nextPhase,
@@ -203,6 +225,8 @@ object AudioEffects {
         rotationEnabled: Boolean,
         phase: Double,
         rotationStep: Double,
+        channelRenderer: ChannelRenderer,
+        channelState: ChannelEffectsState,
     ): Double {
         val samples = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
         val sampleCount = samples.remaining()
@@ -217,6 +241,8 @@ object AudioEffects {
                 splitMode,
                 rotation,
                 rotationEnabled,
+                channelRenderer,
+                channelState,
                 scratch[i],
                 scratch[i + 1],
                 nextPhase,
@@ -238,14 +264,23 @@ object AudioEffects {
         splitMode: VocalSplitMode,
         rotation: RotatingChannelProcessor,
         rotationEnabled: Boolean,
+        channelRenderer: ChannelRenderer,
+        channelState: ChannelEffectsState,
         left: Float,
         right: Float,
         phase: Double,
         rotationStep: Double,
         out: FloatArray,
     ): Double {
+        // 声道效果（单声道/展宽/交叉馈送/声像）先跑，人声分离与循环声道作用在其结果上。
         var mixedLeft = left
         var mixedRight = right
+        if (!channelState.isNeutral) {
+            channelRenderer.render(channelState, left, right, out)
+            // out 会被分离/环绕逻辑复用，渲染结果先拷回局部变量。
+            mixedLeft = out[0]
+            mixedRight = out[1]
+        }
         when (splitMode) {
             VocalSplitMode.BOTH -> Unit
             VocalSplitMode.VOCALS -> {

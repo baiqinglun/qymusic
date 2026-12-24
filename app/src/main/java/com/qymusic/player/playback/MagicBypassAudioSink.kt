@@ -1,6 +1,7 @@
 package com.qymusic.player.playback
 
 import android.media.AudioDeviceInfo
+import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.Format
 import androidx.media3.common.PlaybackParameters
@@ -215,6 +216,11 @@ class MagicBypassAudioSink(
         if (target === activeSink) return
 
         MagicAudioOutputState.setSwitching(true)
+        Log.i(
+            LOG_TAG,
+            "魔音链路切换：${if (target === effectSink) "直通 → 效果链" else "效果链 → 直通"}，" +
+                "格式=${configuredFormat?.sampleRate}Hz/${configuredFormat?.channelCount}ch",
+        )
         try {
             activeSink.pause()
             activeSink.flush()
@@ -228,8 +234,26 @@ class MagicBypassAudioSink(
             }
             activeSink = target
             if (playing) target.play()
+        } catch (error: Exception) {
+            // 切换失败绝不能把播放线程带崩：退回直通链并留日志，魔音失效但声音照常。
+            Log.e(LOG_TAG, "魔音链路切换失败，保持直通：${error.message}")
+            activeSink = directSink
+            try {
+                directSink.configure(
+                    requireNotNull(configuredFormat),
+                    configuredBufferSize,
+                    configuredOutputChannels,
+                )
+                if (playing) directSink.play()
+            } catch (fallbackError: Exception) {
+                Log.e(LOG_TAG, "直通链恢复失败：${fallbackError.message}")
+            }
         } finally {
             MagicAudioOutputState.setSwitching(false)
         }
+    }
+
+    private companion object {
+        const val LOG_TAG = "QYMusicMagicSink"
     }
 }

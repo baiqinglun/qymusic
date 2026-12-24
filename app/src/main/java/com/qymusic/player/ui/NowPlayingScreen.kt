@@ -201,6 +201,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.boundsInRoot
@@ -233,6 +234,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.zIndex
 import com.qymusic.player.R
 import com.qymusic.player.playback.VocalSplitMode
+import com.qymusic.player.playback.ChannelEffectsState
 import com.qymusic.player.playback.RotationUiState
 import com.qymusic.player.data.AppSettings
 import com.qymusic.player.data.LyricAlignment
@@ -257,7 +259,9 @@ import com.qymusic.player.playback.MAX_PLAYBACK_SPEED
 import com.qymusic.player.playback.MIN_PITCH_SEMITONES
 import com.qymusic.player.playback.MIN_PLAYBACK_SPEED
 import com.qymusic.player.playback.PlaybackMode
+import com.qymusic.player.playback.ReverbAdvanced
 import com.qymusic.player.playback.ReverbPreset
+import com.qymusic.player.playback.SoundPreset
 import com.qymusic.player.playback.semitonesOfPitchFactor
 import com.qymusic.player.ui.theme.Night
 import androidx.core.content.ContextCompat
@@ -322,6 +326,9 @@ fun NowPlayingScreen(
     onLoudnessGainChange: (Int) -> Unit,
     onReverbPresetChange: (ReverbPreset) -> Unit,
     onReverbLevelChange: (Int) -> Unit,
+    onReverbCustomChange: (Boolean) -> Unit,
+    onReverbAdvancedChange: (ReverbAdvanced) -> Unit,
+    onSoundPresetChange: (SoundPreset?) -> Unit,
     onStartSleepTimer: (Int) -> Unit,
     onStartSleepTimerAtTrackEnd: () -> Unit,
     onCancelSleepTimer: () -> Unit,
@@ -360,12 +367,18 @@ fun NowPlayingScreen(
     audioEffectStatus: String,
     audioSinkStatus: String,
     rotationState: RotationUiState,
+    channelState: ChannelEffectsState,
+    onChannelPanChange: (Float) -> Unit,
+    onStereoWidthChange: (Float) -> Unit,
+    onCrossfeedChange: (Float) -> Unit,
+    onMonoChange: (Boolean) -> Unit,
     onRotationEnabledChange: (Boolean) -> Unit,
     onRotationSpeedChange: (Float) -> Unit,
     onRotationClockwiseChange: (Boolean) -> Unit,
 ) {
     val track = playerState.currentTrack ?: return
     val context = LocalContext.current
+    val (spectrumState, toggleSpectrum) = rememberSpectrumState(playerState.isPlaying)
     val view = LocalView.current
     // 播放页整屏是深色封面背景：状态栏 / 导航栏图标用白色，退出后按主题恢复。
     DisposableEffect(view, settings.themeMode) {
@@ -643,6 +656,8 @@ fun NowPlayingScreen(
                     }
                 } else {
                     PlaybackPage(
+                        spectrumState = spectrumState,
+                        onToggleSpectrum = toggleSpectrum,
                         playerState = playerState,
                         currentTrackTitle = currentTrackTitle,
                         musicClips = musicClips,
@@ -699,6 +714,9 @@ fun NowPlayingScreen(
                         onLoudnessGainChange = onLoudnessGainChange,
                         onReverbPresetChange = onReverbPresetChange,
                         onReverbLevelChange = onReverbLevelChange,
+                        onReverbCustomChange = onReverbCustomChange,
+                        onReverbAdvancedChange = onReverbAdvancedChange,
+                        onSoundPresetChange = onSoundPresetChange,
                         onStartSleepTimer = onStartSleepTimer,
                         onStartSleepTimerAtTrackEnd = onStartSleepTimerAtTrackEnd,
                         onCancelSleepTimer = onCancelSleepTimer,
@@ -717,6 +735,11 @@ fun NowPlayingScreen(
                         audioEffectStatus = audioEffectStatus,
                         audioSinkStatus = audioSinkStatus,
                         rotationState = rotationState,
+                        channelState = channelState,
+                        onChannelPanChange = onChannelPanChange,
+                        onStereoWidthChange = onStereoWidthChange,
+                        onCrossfeedChange = onCrossfeedChange,
+                        onMonoChange = onMonoChange,
                         onRotationEnabledChange = onRotationEnabledChange,
                         onRotationSpeedChange = onRotationSpeedChange,
                         onRotationClockwiseChange = onRotationClockwiseChange,
@@ -739,7 +762,9 @@ fun NowPlayingScreen(
                         },
                 )
                 LandscapeLyricsPlayer(
+                    spectrumState = spectrumState,
                     artwork = displayArtwork,
+                    isPlaying = playerState.showPauseIcon,
                     lyricsState = lyricsState,
                     positionMs = playerState.positionMs,
                     settings = settings,
@@ -859,6 +884,8 @@ fun NowPlayingScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlaybackPage(
+    spectrumState: SpectrumState,
+    onToggleSpectrum: (SpectrumTarget, Boolean) -> Unit,
     playerState: PlayerUiState,
     currentTrackTitle: String,
     musicClips: List<com.qymusic.player.data.MusicClip>,
@@ -904,6 +931,9 @@ private fun PlaybackPage(
     onLoudnessGainChange: (Int) -> Unit,
     onReverbPresetChange: (ReverbPreset) -> Unit,
     onReverbLevelChange: (Int) -> Unit,
+    onReverbCustomChange: (Boolean) -> Unit,
+    onReverbAdvancedChange: (ReverbAdvanced) -> Unit,
+    onSoundPresetChange: (SoundPreset?) -> Unit,
     onStartSleepTimer: (Int) -> Unit,
     onStartSleepTimerAtTrackEnd: () -> Unit,
     onCancelSleepTimer: () -> Unit,
@@ -922,6 +952,11 @@ private fun PlaybackPage(
     audioEffectStatus: String,
     audioSinkStatus: String,
     rotationState: RotationUiState,
+    channelState: ChannelEffectsState,
+    onChannelPanChange: (Float) -> Unit,
+    onStereoWidthChange: (Float) -> Unit,
+    onCrossfeedChange: (Float) -> Unit,
+    onMonoChange: (Boolean) -> Unit,
     onRotationEnabledChange: (Boolean) -> Unit,
     onRotationSpeedChange: (Float) -> Unit,
     onRotationClockwiseChange: (Boolean) -> Unit,
@@ -936,6 +971,7 @@ private fun PlaybackPage(
     var showBackgroundSettingsSheet by remember(track.id) { mutableStateOf(false) }
     var showPlayerActionsSheet by remember(track.id) { mutableStateOf(false) }
     var showCoverStyleSheet by remember(track.id) { mutableStateOf(false) }
+    var showSpectrumSheet by remember(track.id) { mutableStateOf(false) }
     var showClipPicker by remember(track.id) { mutableStateOf(false) }
     // 4 + 1：排序前 4 个功能直接显示为按钮，全部功能都在「更多」网格弹层里
     val allOrderedActions = remember(settings.playerQuickActions) {
@@ -958,6 +994,7 @@ private fun PlaybackPage(
             PlayerQuickAction.KARAOKE -> onOpenKaraoke()
             PlayerQuickAction.COVER_STYLE -> showCoverStyleSheet = true
             PlayerQuickAction.COMMENT -> onOpenComments()
+            PlayerQuickAction.SPECTRUM -> showSpectrumSheet = true
         }
     }
     var playlistName by remember(track.id) { mutableStateOf("") }
@@ -1023,14 +1060,17 @@ private fun PlaybackPage(
                                     animationSpec = tween(TRACK_CHANGE_FADE_MS),
                                     label = "playback-cover-land",
                                 ) { bitmap ->
+                                    Box(Modifier.size(coverSize), contentAlignment = Alignment.Center) {
+                                    CoverSpectrum(state = spectrumState, size = coverSize, artwork = bitmap, background = blurredCover)
                                     ClickableCover(
                                         bitmap = bitmap,
-                                        size = coverSize,
+                                        size = spectrumCoverSize(coverSize, settings.coverStyle, spectrumState.enabled),
                                         style = settings.coverStyle,
                                         isPlaying = playerState.showPauseIcon,
                                         onClick = onCoverClick,
                                         onStyleSelect = onCoverStyleChange,
                                     )
+                                    }
                                 }
                             }
                             Column(
@@ -1065,6 +1105,9 @@ private fun PlaybackPage(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     ProgressControls(
+                                        spectrumState = spectrumState,
+                                        artwork = artwork,
+                                        blurredCover = blurredCover,
                                         playerState = playerState,
                                         track = track,
                                         activeClip = activeClip,
@@ -1127,14 +1170,17 @@ private fun PlaybackPage(
                                     animationSpec = tween(TRACK_CHANGE_FADE_MS),
                                     label = "playback-cover",
                                 ) { bitmap ->
+                                    Box(Modifier.size(coverSize), contentAlignment = Alignment.Center) {
+                                    CoverSpectrum(state = spectrumState, size = coverSize, artwork = bitmap, background = blurredCover)
                                     ClickableCover(
                                         bitmap = bitmap,
-                                        size = coverSize,
+                                        size = spectrumCoverSize(coverSize, settings.coverStyle, spectrumState.enabled),
                                         style = settings.coverStyle,
                                         isPlaying = playerState.showPauseIcon,
                                         onClick = onCoverClick,
                                         onStyleSelect = onCoverStyleChange,
                                     )
+                                    }
                                 }
                             }
                             Box(
@@ -1162,6 +1208,9 @@ private fun PlaybackPage(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 ProgressControls(
+                                    spectrumState = spectrumState,
+                                    artwork = artwork,
+                                    blurredCover = blurredCover,
                                     playerState = playerState,
                                     track = track,
                                     activeClip = activeClip,
@@ -1335,6 +1384,9 @@ private fun PlaybackPage(
                             onLoudnessGainChange = onLoudnessGainChange,
                             onReverbPresetChange = onReverbPresetChange,
                             onReverbLevelChange = onReverbLevelChange,
+                            onReverbCustomChange = onReverbCustomChange,
+                            onReverbAdvancedChange = onReverbAdvancedChange,
+                            onSoundPresetChange = onSoundPresetChange,
                         )
                     }
             }
@@ -1528,12 +1580,30 @@ private fun PlaybackPage(
                 audioEffectStatus = audioEffectStatus,
                 audioSinkStatus = audioSinkStatus,
                 rotationState = rotationState,
+                channelState = channelState,
                 onPlaybackSpeedChange = onPlaybackSpeedChange,
+                onChannelPanChange = onChannelPanChange,
+                onStereoWidthChange = onStereoWidthChange,
+                onCrossfeedChange = onCrossfeedChange,
+                onMonoChange = onMonoChange,
                 onPitchSemitonesChange = onPitchSemitonesChange,
                 onRotationEnabledChange = onRotationEnabledChange,
                 onRotationSpeedChange = onRotationSpeedChange,
                 onRotationClockwiseChange = onRotationClockwiseChange,
             )
+        }
+    }
+
+    if (showSpectrumSheet) {
+        PlaybackBottomSheet(
+            onDismiss = { showSpectrumSheet = false },
+            blurredCover = blurredCover,
+            playbackScheme = playbackScheme,
+            title = stringResource(R.string.spectrum_settings),
+            scrollable = true,
+            expandable = true,
+        ) {
+            SpectrumSettings(state = spectrumState, onEnabledChange = onToggleSpectrum)
         }
     }
 
@@ -1544,9 +1614,11 @@ private fun PlaybackPage(
             playbackScheme = playbackScheme,
             title = stringResource(R.string.player_actions_settings),
             scrollable = true,
+            expandable = true,
         ) {
             PlayerActionsGridSheetContent(
                 actions = allOrderedActions,
+                spectrumEnabled = spectrumState.enabled || spectrumState.progressEnabled,
                 onActionsChange = onPlayerQuickActionsChange,
                 onActionClick = { action ->
                     showPlayerActionsSheet = false
@@ -1848,8 +1920,13 @@ private fun MagicSheetContent(
     audioEffectStatus: String,
     audioSinkStatus: String,
     rotationState: RotationUiState,
+    channelState: ChannelEffectsState,
     onPlaybackSpeedChange: (Float) -> Unit,
     onPitchSemitonesChange: (Float) -> Unit,
+    onChannelPanChange: (Float) -> Unit,
+    onStereoWidthChange: (Float) -> Unit,
+    onCrossfeedChange: (Float) -> Unit,
+    onMonoChange: (Boolean) -> Unit,
     onRotationEnabledChange: (Boolean) -> Unit,
     onRotationSpeedChange: (Float) -> Unit,
     onRotationClockwiseChange: (Boolean) -> Unit,
@@ -1912,23 +1989,39 @@ private fun MagicSheetContent(
                             onRotationClockwiseChange = onRotationClockwiseChange,
                         )
                     }
+
+                    MagicTab.CHANNEL -> MagicPageContainer {
+                        MagicChannelPage(
+                            channelState = channelState,
+                            onChannelPanChange = onChannelPanChange,
+                            onStereoWidthChange = onStereoWidthChange,
+                            onCrossfeedChange = onCrossfeedChange,
+                            onMonoChange = onMonoChange,
+                            audioEffectStatus = audioEffectStatus,
+                            audioSinkStatus = audioSinkStatus,
+                        )
+                    }
                 }
             }
             HorizontalDivider(
                 modifier = Modifier.padding(top = 8.dp),
                 color = Color.White.copy(alpha = 0.16f),
             )
-            TextButton(
-                onClick = {
-                    onPlaybackSpeedChange(1f)
-                    onPitchSemitonesChange(0f)
-                    onVocalSplitModeChange(VocalSplitMode.BOTH)
-                    onRotationEnabledChange(false)
-                    onRotationSpeedChange(RotationUiState.DEFAULT_REVOLUTIONS_PER_SECOND)
-                    onRotationClockwiseChange(true)
-                },
-                modifier = Modifier.align(Alignment.End),
-            ) {
+                TextButton(
+                    onClick = {
+                        onPlaybackSpeedChange(1f)
+                        onPitchSemitonesChange(0f)
+                        onVocalSplitModeChange(VocalSplitMode.BOTH)
+                        onRotationEnabledChange(false)
+                        onRotationSpeedChange(RotationUiState.DEFAULT_REVOLUTIONS_PER_SECOND)
+                        onRotationClockwiseChange(true)
+                        onChannelPanChange(ChannelEffectsState.DEFAULT_PAN)
+                        onStereoWidthChange(ChannelEffectsState.DEFAULT_STEREO_WIDTH)
+                        onCrossfeedChange(ChannelEffectsState.DEFAULT_CROSSFEED)
+                        onMonoChange(false)
+                    },
+                    modifier = Modifier.align(Alignment.End),
+                ) {
                 Text(
                     text = stringResource(R.string.reset_all),
                     color = Color.White,
@@ -1943,6 +2036,7 @@ private enum class MagicTab(val labelRes: Int) {
     PITCH(R.string.pitch_shift),
     VOCAL(R.string.vocal_split),
     ROTATION(R.string.rotation_effect),
+    CHANNEL(R.string.channel_effect_title),
 }
 
 @Composable
@@ -2141,6 +2235,88 @@ private fun MagicRotationPage(
 }
 
 @Composable
+private fun MagicChannelPage(
+    channelState: ChannelEffectsState,
+    onChannelPanChange: (Float) -> Unit,
+    onStereoWidthChange: (Float) -> Unit,
+    onCrossfeedChange: (Float) -> Unit,
+    onMonoChange: (Boolean) -> Unit,
+    audioEffectStatus: String,
+    audioSinkStatus: String,
+) {
+    val panLeftLabel = stringResource(R.string.channel_pan_left)
+    val panRightLabel = stringResource(R.string.channel_pan_right)
+    QyRowSlider(
+        label = stringResource(R.string.channel_pan),
+        value = channelState.pan,
+        valueRange = ChannelEffectsState.MIN_PAN..ChannelEffectsState.MAX_PAN,
+        valueFormatter = { value ->
+            when {
+                value < -0.005f -> "$panLeftLabel ${(-value * 100).roundToInt()}%"
+                value > 0.005f -> "$panRightLabel ${(value * 100).roundToInt()}%"
+                else -> "居中"
+            }
+        },
+        onValueChange = onChannelPanChange,
+        neutralValue = ChannelEffectsState.DEFAULT_PAN,
+    )
+    QyRowSlider(
+        label = stringResource(R.string.stereo_width),
+        value = channelState.stereoWidth,
+        valueRange = ChannelEffectsState.MIN_STEREO_WIDTH..ChannelEffectsState.MAX_STEREO_WIDTH,
+        valueFormatter = { value -> "${(value * 100f).roundToInt()}%" },
+        onValueChange = onStereoWidthChange,
+        neutralValue = ChannelEffectsState.DEFAULT_STEREO_WIDTH,
+    )
+    QyRowSlider(
+        label = stringResource(R.string.crossfeed),
+        value = channelState.crossfeedStrength,
+        valueRange = ChannelEffectsState.MIN_CROSSFEED..ChannelEffectsState.MAX_CROSSFEED,
+        valueFormatter = { value -> "${(value * 100f).roundToInt()}%" },
+        onValueChange = onCrossfeedChange,
+        neutralValue = ChannelEffectsState.DEFAULT_CROSSFEED,
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = stringResource(R.string.mono_output),
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        MorphSwitch(
+            checked = channelState.monoEnabled,
+            onCheckedChange = onMonoChange,
+        )
+    }
+    MagicResetAction(
+        onClick = {
+            onChannelPanChange(ChannelEffectsState.DEFAULT_PAN)
+            onStereoWidthChange(ChannelEffectsState.DEFAULT_STEREO_WIDTH)
+            onCrossfeedChange(ChannelEffectsState.DEFAULT_CROSSFEED)
+            onMonoChange(false)
+        },
+    )
+    Text(
+        text = stringResource(R.string.magic_channel_status_hint),
+        style = MaterialTheme.typography.bodySmall,
+        color = Color.White.copy(alpha = 0.72f),
+    )
+    Text(
+        text = audioSinkStatus,
+        style = MaterialTheme.typography.labelSmall,
+        color = Color.White.copy(alpha = 0.6f),
+    )
+    Text(
+        text = audioEffectStatus,
+        style = MaterialTheme.typography.labelSmall,
+        color = Color.White.copy(alpha = 0.6f),
+    )
+}
+
+@Composable
 private fun MagicSectionTitle(text: String) {
     Text(
         text = text,
@@ -2189,6 +2365,7 @@ private fun PlaybackBottomSheet(
     playbackScheme: ColorScheme,
     title: String? = null,
     scrollable: Boolean = false,
+    expandable: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -2199,6 +2376,8 @@ private fun PlaybackBottomSheet(
     val progress = remember { mutableFloatStateOf(0f) }
     val progressAnim = remember { Animatable(0f) }
     var contentHeightPx by remember { mutableIntStateOf(0) }
+    var baseHeightPx by remember { mutableIntStateOf(0) }
+    var expansionPx by remember { mutableFloatStateOf(0f) }
     var dismissed by remember { mutableStateOf(false) }
     val velocityTracker = remember { VelocityTracker() }
 
@@ -2213,6 +2392,8 @@ private fun PlaybackBottomSheet(
         val slidePx = constraints.maxHeight.toFloat()
         val flingClosePx = with(density) { SHEET_FLING_CLOSE_DP.dp.toPx() }
         val maxHeightPx = constraints.maxHeight * SHEET_MAX_HEIGHT_FRACTION
+        val initialMaxHeightPx = if (expandable) constraints.maxHeight * .60f else maxHeightPx
+        val expansionLimit = if (expandable && baseHeightPx > 0) (maxHeightPx - baseHeightPx).coerceAtLeast(0f) else 0f
 
         fun close() {
             if (dismissed) return
@@ -2229,6 +2410,9 @@ private fun PlaybackBottomSheet(
         BackHandler { close() }
         fun settle(flingPxPerS: Float) {
             if (dismissed) return
+            if (expandable && progress.floatValue >= 0.999f && expansionLimit > 0f) {
+                expansionPx = if (flingPxPerS < -flingClosePx || (flingPxPerS <= flingClosePx && expansionPx > expansionLimit / 2f)) expansionLimit else 0f
+            }
             val offsetPx = (1f - progress.floatValue) * slidePx
             if (offsetPx > contentHeightPx / 3f || flingPxPerS > flingClosePx) {
                 close()
@@ -2239,33 +2423,42 @@ private fun PlaybackBottomSheet(
                 }
             }
         }
-        fun dragBy(dyPx: Float) {
-            if (dismissed) return
-            progress.floatValue =
-                (progress.floatValue - dyPx / slidePx).coerceIn(0f, SHEET_MAX_PROGRESS)
+        fun dragBy(dyPx: Float): Float {
+            if (dismissed) return 0f
+            var remaining = dyPx
+            if (expandable && progress.floatValue >= .999f && expansionLimit > 0f) {
+                val before = expansionPx
+                expansionPx = (expansionPx - remaining).coerceIn(0f, expansionLimit)
+                remaining -= before - expansionPx
+            }
+            val before = progress.floatValue
+            progress.floatValue = (progress.floatValue - remaining / slidePx).coerceIn(0f, 1f)
+            return (dyPx - remaining) + (before - progress.floatValue) * slidePx
         }
 
-        // 可滚动内容：滚到顶后继续向下拖，把位移转给弹窗整体（与手势拖动同一套关闭判定）。
+        // 上拉先展开弹窗；内容滚到顶部后，下拉先收拢，再交给关闭手势。
         val nestedConnection = object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (available.y > 0f && !dismissed && progress.value <= 1.0001f) {
-                    val before = progress.value
-                    dragBy(available.y)
-                    return Offset(0f, (before - progress.value) * slidePx)
+                if (available.y < 0f && !dismissed && (progress.value < .999f || (expandable && expansionPx < expansionLimit))) {
+                    return Offset(0f, dragBy(available.y))
                 }
                 return Offset.Zero
             }
 
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                if (available.y > 0f && !dismissed) {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (available.y > 0f && !dismissed) return Offset(0f, dragBy(available.y))
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (!dismissed && (progress.value < .999f || (expandable && expansionPx > 0f && expansionPx < expansionLimit))) {
                     settle(available.y)
-                    return available
                 }
                 return Velocity.Zero
             }
         }
 
-        val dragModifier = Modifier.pointerInput(Unit) {
+        val dragModifier = Modifier.pointerInput(slidePx, expansionLimit, flingClosePx) {
             detectVerticalDragGestures(
                 onDragStart = {
                     velocityTracker.resetTracking()
@@ -2279,8 +2472,7 @@ private fun PlaybackBottomSheet(
                 onVerticalDrag = { change, dragAmount ->
                     change.consume()
                     velocityTracker.addPosition(change.uptimeMillis, change.position)
-                    // 下拉 1:1 跟手；上拉不做整体位移（交给内部列表自己滚）。
-                    if (dragAmount > 0f) dragBy(dragAmount)
+                    dragBy(dragAmount)
                 },
             )
         }
@@ -2293,55 +2485,49 @@ private fun PlaybackBottomSheet(
                 .background(Color.Black.copy(alpha = 0.42f))
                 .pointerInput(Unit) { detectTapGestures { close() } },
         )
+        val sheetHeight = if (expansionPx > 0f) {
+            Modifier.height(with(density) { (baseHeightPx + expansionPx).coerceAtMost(maxHeightPx).toDp() })
+        } else {
+            Modifier.heightIn(max = with(density) { initialMaxHeightPx.toDp() })
+        }
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .heightIn(max = with(density) { maxHeightPx.toDp() })
-                .navigationBarsPadding()
+                .then(sheetHeight)
                 .graphicsLayer { translationY = (1f - progress.value) * slidePx }
-                .onSizeChanged { contentHeightPx = it.height }
+                .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+                .onSizeChanged {
+                    contentHeightPx = it.height
+                    if (expansionPx <= 0f) baseHeightPx = it.height
+                }
                 .nestedScroll(nestedConnection)
                 .then(dragModifier),
         ) {
+            // 背景跟随整个弹窗铺到屏幕底边，只有按钮和文字避开系统导航栏。
+            Box(modifier = Modifier.matchParentSize()) {
+                CoverBackdrop(bitmap = blurredCover)
+            }
             MaterialTheme(colorScheme = playbackScheme) {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)),
+                        .navigationBarsPadding()
+                        .then(if (scrollable) Modifier.verticalScroll(scrollState) else Modifier)
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 24.dp),
                 ) {
-                    Box(modifier = Modifier.matchParentSize()) {
-                        CoverBackdrop(bitmap = blurredCover)
+                    SheetDragHandle()
+                    if (title != null) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = Color.White,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
                     }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (scrollable) {
-                                    Modifier.verticalScroll(scrollState)
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .padding(horizontal = 20.dp)
-                            .padding(bottom = 24.dp),
-                    ) {
-                        SheetDragHandle()
-                        if (title != null) {
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.titleLarge,
-                                color = Color.White,
-                                modifier = Modifier.padding(bottom = 8.dp),
-                            )
-                        }
-                        CompositionLocalProvider(
-                            LocalSheetClose provides {
-                                close()
-                            },
-                        ) {
-                            content()
-                        }
+                    CompositionLocalProvider(LocalSheetClose provides { close() }) {
+                        content()
                     }
                 }
             }
@@ -3454,6 +3640,19 @@ internal fun LyricsPanel(
     }
 }
 
+/**
+ * 让歌词行的排版高度跟随纵向缩放：文字变小时本行占位同步变矮、把下面的行拉上来，
+ * 变大时把下面的行推下去——配合弹簧动画形成 QQ 音乐那种逐句"拉伸"衔接。
+ * 缩放以行顶部为基准（内容顶部对齐、底边随缩放伸缩），行间距（上下 padding）不参与缩放。
+ */
+private fun Modifier.lyricFollowHeight(scale: () -> Float): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val scaledHeight = (placeable.height * scale()).roundToInt()
+    layout(placeable.width, scaledHeight) {
+        placeable.place(0, 0)
+    }
+}
+
 @Composable
 private fun SyncedLyrics(
     lyrics: Lyrics,
@@ -3581,8 +3780,8 @@ private fun SyncedLyrics(
                 if (karaokeMode) KARAOKE_LYRIC_FONT_SCALE else 1f
             val lineAnimation = !karaokeMode &&
                 settings.lyricWordAnimationStyle == LyricWordAnimationStyle.STAR
-            // 排版始终按当前行的字号进行，放大/缩小只做视觉缩放。
-            // 这样一句歌词的换行位置在切换前后完全一致，不会因为行数变化而突然跳动。
+            // 排版字号固定按当前行的字号进行，换行位置在切换前后完全一致；
+            // 放大/缩小交给 graphicsLayer + lyricFollowHeight（视觉与排版高度同步伸缩）。
             val layoutFontSize = baseFontSize *
                 if (karaokeMode) 1f else LYRIC_ACTIVE_SCALE
             // 距离梯度：0 = 当前行，+1 = 即将进入高亮的下一句，-1 = 刚唱完的上一句。
@@ -3642,7 +3841,9 @@ private fun SyncedLyrics(
                         LyricAlignment.CENTER -> 0.5f
                         LyricAlignment.RIGHT -> 1f
                     },
-                    pivotFractionY = 0.5f,
+                    // 以行顶为基准缩放，配合 lyricFollowHeight 让视觉底边与排版底边重合，
+                    // 下一行才会真正被"拉上来/推下去"。
+                    pivotFractionY = 0f,
                 )
             }
             val modifier = Modifier
@@ -3660,6 +3861,9 @@ private fun SyncedLyrics(
                         LYRIC_LINE_VERTICAL_PADDING
                     },
                 )
+                // 排版高度跟随纵向缩放：换行时上一句收回、当前句撑开，
+                // 下面的行随之被拉上来/推下去，而不是整页刚性平移。
+                .lyricFollowHeight { lyricScaleY }
                 .blur(radius = lyricBlurRadius)
                 .graphicsLayer {
                     scaleX = lyricScaleX
@@ -4211,6 +4415,9 @@ private fun PlainLyrics(
 
 @Composable
 private fun ProgressControls(
+    spectrumState: SpectrumState,
+    artwork: Bitmap?,
+    blurredCover: Bitmap,
     playerState: PlayerUiState,
     track: Track,
     activeClip: com.qymusic.player.data.MusicClip?,
@@ -4242,6 +4449,9 @@ private fun ProgressControls(
 
     Column(modifier = Modifier.fillMaxWidth()) {
         ProgressSlider(
+            spectrumState = spectrumState,
+            artwork = artwork,
+            blurredCover = blurredCover,
             value = displayedValue,
             valueRange = 0f..maxValue,
             clipRange = clipRange,
@@ -4323,6 +4533,9 @@ private fun ProgressControls(
 
 @Composable
 private fun ProgressSlider(
+    spectrumState: SpectrumState,
+    artwork: Bitmap?,
+    blurredCover: Bitmap,
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     clipRange: ClosedFloatingPointRange<Float>? = null,
@@ -4332,7 +4545,10 @@ private fun ProgressSlider(
     onDragCancelled: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val trackThickness = 3.dp
+    val spectrumColors = remember(artwork, blurredCover, spectrumState.progressEnabled) {
+        if (spectrumState.progressEnabled) spectrumColors(artwork, blurredCover) else emptyList()
+    }
+    val trackThickness = if (spectrumState.progressEnabled) 1.dp else 3.dp
     val thumbRadius = 7.dp
     val range = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
     val fraction = ((value - valueRange.start) / range).coerceIn(0f, 1f)
@@ -4349,7 +4565,7 @@ private fun ProgressSlider(
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(22.dp)
+            .height(if (spectrumState.progressEnabled) 44.dp else 22.dp)
             .pointerInput(enabled, valueRange) {
                 if (!enabled) return@pointerInput
                 detectHorizontalDragGestures(
@@ -4392,6 +4608,39 @@ private fun ProgressSlider(
         fun xFor(v: Float): Float =
             radius + travel * (((v - valueRange.start) / range).coerceIn(0f, 1f))
 
+        if (spectrumState.progressEnabled) {
+            val values = spectrumState.bands
+            val count = 64
+            val step = travel / (count - 1)
+            val halfHeight = size.height * .42f
+            fun level(index: Int): Float {
+                val bandIndex = if (index < count / 2) index else count - 1 - index
+                return values[(bandIndex * values.size / (count / 2)).coerceIn(values.indices)]
+            }
+            fun spectralColor(index: Int, x: Float): Color {
+                val inClip = clipRange == null || (x >= xFor(clipRange.start) && x <= xFor(clipRange.endInclusive))
+                val opacity = if (!inClip) .20f else if (x <= thumbX) 1f else .38f
+                return spectrumColors[index * (spectrumColors.size - 1) / (count - 1)].copy(alpha = opacity)
+            }
+            repeat(count) { index ->
+                val x = radius + index * step
+                val height = (2.dp.toPx() + level(index) * halfHeight).coerceAtMost(halfHeight)
+                val color = spectralColor(index, x)
+                when (spectrumState.progressStyle) {
+                    ProgressSpectrumStyle.BARS -> drawLine(color, Offset(x, centerY - height), Offset(x, centerY + height), strokeWidth = 2.dp.toPx())
+                    ProgressSpectrumStyle.DOTS -> {
+                        drawCircle(color, radius = 1.8.dp.toPx(), center = Offset(x, centerY - height))
+                        drawCircle(color, radius = 1.8.dp.toPx(), center = Offset(x, centerY + height))
+                    }
+                    ProgressSpectrumStyle.WAVE -> if (index > 0) {
+                        val previousX = radius + (index - 1) * step
+                        val previousHeight = (2.dp.toPx() + level(index - 1) * halfHeight).coerceAtMost(halfHeight)
+                        drawLine(color, Offset(previousX, centerY - previousHeight), Offset(x, centerY - height), strokeWidth = 1.8.dp.toPx())
+                        drawLine(color, Offset(previousX, centerY + previousHeight), Offset(x, centerY + height), strokeWidth = 1.8.dp.toPx())
+                    }
+                }
+            }
+        }
         if (clipRange == null) {
             // 普通播放：底轨 + 已播进度。
             drawRoundRect(
@@ -4786,6 +5035,13 @@ private fun SecondaryControls(
                     )
                 }
 
+                PlayerQuickAction.SPECTRUM -> IconButton(
+                    onClick = { onAction(PlayerQuickAction.SPECTRUM) },
+                    modifier = Modifier.size(58.dp),
+                ) {
+                    Icon(Icons.Rounded.Equalizer, contentDescription = stringResource(R.string.player_action_spectrum), modifier = Modifier.size(30.dp), tint = Color.White)
+                }
+
                 PlayerQuickAction.COVER_STYLE -> IconButton(
                     onClick = { onAction(PlayerQuickAction.COVER_STYLE) },
                     modifier = Modifier.size(58.dp),
@@ -4818,7 +5074,9 @@ private fun SecondaryControls(
 /** 横屏歌词模式：左侧封面（双击退出），右侧滚动歌词；进入时封面滑入、歌词随后淡入。 */
 @Composable
 private fun LandscapeLyricsPlayer(
+    spectrumState: SpectrumState,
     artwork: Bitmap?,
+    isPlaying: Boolean,
     lyricsState: LyricsUiState,
     positionMs: Long,
     settings: AppSettings,
@@ -4899,8 +5157,7 @@ private fun LandscapeLyricsPlayer(
                     (coverSize * LANDSCAPE_COVER_ENTER_SHIFT).toPx()
                 }
                 // 双击封面退出横屏模式。
-                CoverArt(
-                    bitmap = artwork,
+                Box(
                     modifier = Modifier
                         .size(coverSize)
                         .graphicsLayer {
@@ -4918,7 +5175,21 @@ private fun LandscapeLyricsPlayer(
                             detectTapGestures(onDoubleTap = { requestExit() })
                         }
                         .semantics { contentDescription = exitDescription },
-                )
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CoverSpectrum(state = spectrumState, size = coverSize, artwork = artwork, background = blurredCover)
+                    val innerCoverSize = spectrumCoverSize(coverSize, settings.coverStyle, spectrumState.enabled)
+                    when (settings.coverStyle) {
+                        CoverStyle.SQUARE -> CoverArt(bitmap = artwork, modifier = Modifier.size(innerCoverSize))
+                        CoverStyle.CIRCLE -> {
+                            val rotation = rememberDiscRotation(isPlaying)
+                            Box(Modifier.size(innerCoverSize).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                                if (artwork != null) Image(bitmap = artwork.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = rotation.value }, contentScale = ContentScale.Crop)
+                            }
+                        }
+                        CoverStyle.VINYL -> VinylCover(bitmap = artwork, size = innerCoverSize, isPlaying = isPlaying)
+                    }
+                }
             }
             LyricsPanel(
                 lyricsState = lyricsState,
@@ -5015,6 +5286,7 @@ private fun PlayerQuickAction.labelRes(): Int = when (this) {
     PlayerQuickAction.KARAOKE -> R.string.karaoke
     PlayerQuickAction.COVER_STYLE -> R.string.cover_style
     PlayerQuickAction.COMMENT -> R.string.comment_title
+    PlayerQuickAction.SPECTRUM -> R.string.player_action_spectrum
 }
 
 /** 同级功能在菜单 / 溢出列表里的图标（播放模式的动态图标在按钮处单独处理）。 */
@@ -5032,6 +5304,7 @@ private fun PlayerQuickAction.icon(): ImageVector = when (this) {
     PlayerQuickAction.KARAOKE -> Icons.Rounded.RecordVoiceOver
     PlayerQuickAction.COVER_STYLE -> Icons.Rounded.Photo
     PlayerQuickAction.COMMENT -> Icons.Rounded.Chat
+    PlayerQuickAction.SPECTRUM -> Icons.Rounded.Equalizer
 }
 
 /** 播放列表定位时，正在播放的那首上面留几行做上下文。 */
@@ -5753,6 +6026,7 @@ private fun CoverStyleSheetContent(
 @Composable
 private fun PlayerActionsGridSheetContent(
     actions: List<PlayerQuickAction>,
+    spectrumEnabled: Boolean,
     onActionsChange: (List<PlayerQuickAction>) -> Unit,
     onActionClick: (PlayerQuickAction) -> Unit,
 ) {
@@ -5910,7 +6184,7 @@ private fun PlayerActionsGridSheetContent(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = stringResource(action.labelRes()),
+                                text = if (action == PlayerQuickAction.SPECTRUM && spectrumEnabled) stringResource(R.string.spectrum_on) else stringResource(action.labelRes()),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White,
                                 maxLines = 1,

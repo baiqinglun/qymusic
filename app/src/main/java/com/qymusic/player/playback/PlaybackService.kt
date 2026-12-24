@@ -23,6 +23,7 @@ import com.qymusic.player.data.toPlaybackMediaItem
 import com.qymusic.player.widget.NowPlayingWidget
 import com.qymusic.player.widget.NowPlayingWidgetProvider
 import com.qymusic.player.widget.WidgetPlaybackState
+import androidx.media3.common.AuxEffectInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,6 +33,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+
+object PlaybackAudioSession {
+    val id = kotlinx.coroutines.flow.MutableStateFlow(0)
+}
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
@@ -52,6 +57,7 @@ class PlaybackService : MediaSessionService() {
     }
     private val playerListener = object : Player.Listener {
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            PlaybackAudioSession.id.value = audioSessionId
             equalizerController.attachAudioSession(audioSessionId)
         }
 
@@ -88,7 +94,8 @@ class PlaybackService : MediaSessionService() {
             abs(settings.playbackSpeed - 1f) > 0.001f ||
                 abs(settings.playbackPitchSemitones) > 0.001f ||
                 VocalSplitController.processor.mode != VocalSplitMode.BOTH ||
-                RotatingChannelController.processor.state.enabled
+                RotatingChannelController.processor.state.enabled ||
+                !ChannelEffectsController.state.isNeutral
         }
 
         val player = ExoPlayer.Builder(
@@ -148,7 +155,16 @@ class PlaybackService : MediaSessionService() {
             },
         )
         if (player.audioSessionId > 0) {
+            PlaybackAudioSession.id.value = player.audioSessionId
             equalizerController.attachAudioSession(player.audioSessionId)
+        }
+        // EnvironmentalReverb 是 aux 型效果：不把声音发给它就永远听不到混响。
+        // 控制器把「该不该发声 + 发送电平」作为状态流吐出来，这里汇给播放器，
+        // 由 AudioSink 在 AudioTrack 上 attachAuxEffect + setAuxEffectSendLevel。
+        mainScope.launch {
+            equalizerController.reverbAux.collect { aux ->
+                player.setAuxEffectInfo(AuxEffectInfo(aux.effectId, aux.sendLevel))
+            }
         }
 
         val sessionActivity = PendingIntent.getActivity(
@@ -363,6 +379,7 @@ class PlaybackService : MediaSessionService() {
         mediaSession
 
     override fun onDestroy() {
+        PlaybackAudioSession.id.value = 0
         widgetTicker?.cancel()
         NowPlayingWidgetProvider.pushEmpty(this)
         ioScope.cancel()

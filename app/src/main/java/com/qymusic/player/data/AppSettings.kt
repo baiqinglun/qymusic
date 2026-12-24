@@ -51,6 +51,7 @@ enum class PlayerQuickAction {
     KARAOKE,
     COVER_STYLE,
     COMMENT,
+    SPECTRUM,
 }
 
 /** 默认开启：播放控制类 5 个，页面功能类（含定义片段）在设置里自行开启。 */

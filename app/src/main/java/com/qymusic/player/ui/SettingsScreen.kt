@@ -96,7 +96,9 @@ import com.qymusic.player.data.SettingsStore
 import com.qymusic.player.data.ThemeColor
 import com.qymusic.player.data.ThemeMode
 import com.qymusic.player.playback.EqualizerUiState
+import com.qymusic.player.playback.ReverbAdvanced
 import com.qymusic.player.playback.ReverbPreset
+import com.qymusic.player.playback.SoundPreset
 import com.qymusic.player.ui.theme.previewColor
 import com.qymusic.player.ui.theme.previewContentColor
 import kotlin.math.roundToInt
@@ -141,6 +143,9 @@ fun SettingsScreen(
     onLoudnessGainChange: (Int) -> Unit,
     onReverbPresetChange: (ReverbPreset) -> Unit,
     onReverbLevelChange: (Int) -> Unit,
+    onReverbCustomChange: (Boolean) -> Unit,
+    onReverbAdvancedChange: (ReverbAdvanced) -> Unit,
+    onSoundPresetChange: (SoundPreset?) -> Unit,
 ) {
     var categoryName by rememberSaveable { mutableStateOf(SettingsCategory.ROOT.name) }
     val category = SettingsCategory.valueOf(categoryName)
@@ -588,6 +593,9 @@ fun SettingsScreen(
                                             onLoudnessGainChange = onLoudnessGainChange,
                                             onReverbPresetChange = onReverbPresetChange,
                                             onReverbLevelChange = onReverbLevelChange,
+                                            onReverbCustomChange = onReverbCustomChange,
+                                            onReverbAdvancedChange = onReverbAdvancedChange,
+                                            onSoundPresetChange = onSoundPresetChange,
                                         )
                                     }
                                     SettingsSection(

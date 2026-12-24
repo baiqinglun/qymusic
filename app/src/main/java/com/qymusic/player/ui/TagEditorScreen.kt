@@ -40,10 +40,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -71,11 +73,13 @@ import com.qymusic.player.data.AudioTagWriter
 import com.qymusic.player.data.ChineseConverter
 import com.qymusic.player.data.EmbeddedTags
 import com.qymusic.player.data.LxMusicSong
+import com.qymusic.player.data.LyricsOption
 import com.qymusic.player.data.MetadataFetchService
 import com.qymusic.player.data.MetadataFetchRequest
 import com.qymusic.player.data.MusicDownloadRepository
 import com.qymusic.player.data.Track
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -101,6 +105,22 @@ private sealed interface CoverEdit {
     data object Unchanged : CoverEdit
     data class Replaced(val bytes: ByteArray, val mime: String) : CoverEdit
     data object Removed : CoverEdit
+}
+
+/** 歌词挑选弹窗的一个源 tab：option 为空表示该源还没匹配到（或无结果）。 */
+private data class LyricPickerTab(
+    val sourceName: String,
+    val option: LyricsOption? = null,
+)
+
+/** 把某个源的候选填进对应 tab；列表里没有的源（如临时导入的插件）追加到末尾。 */
+private fun List<LyricPickerTab>.withOption(option: LyricsOption): List<LyricPickerTab> {
+    val index = indexOfFirst { it.sourceName == option.sourceName }
+    return if (index >= 0) {
+        toMutableList().apply { this[index] = LyricPickerTab(option.sourceName, option) }
+    } else {
+        this + LyricPickerTab(option.sourceName, option)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -138,6 +158,12 @@ fun TagEditorScreen(
     var fetchingAction by rememberSaveable { mutableStateOf<String?>(null) }
     var showFetchMenu by remember { mutableStateOf(false) }
     var pendingFetch by remember { mutableStateOf<TagFetchAction?>(null) }
+
+    // ---- 多源歌词挑选（不用 rememberSaveable：旋转时随协程取消整体重置） ----
+    var showLyricPicker by remember { mutableStateOf(false) }
+    var lyricTabs by remember { mutableStateOf<List<LyricPickerTab>>(emptyList()) }
+    var lyricCollecting by remember { mutableStateOf(false) }
+    var lyricCollectJob by remember { mutableStateOf<Job?>(null) }
     val hasAnyContent = title.isNotBlank() || artist.isNotBlank() ||
         album.isNotBlank() || lyrics.isNotBlank() || originalHasCover
 
@@ -214,7 +240,48 @@ fun TagEditorScreen(
         rawJson = "{}",
     )
 
+    /** 打开多源歌词挑选弹窗：先按启用的源铺满 tab，再逐个源收集候选点亮绿豆点。 */
+    fun startLyricPicker() {
+        lyricCollectJob?.cancel()
+        lyricTabs = metadataService.lyricsPluginNames().map { LyricPickerTab(it) }
+        showLyricPicker = true
+        lyricCollecting = true
+        lyricCollectJob = scope.launch {
+            metadataService.collectLyricOptions(songLike()) { option ->
+                lyricTabs = lyricTabs.withOption(option)
+            }
+            lyricCollecting = false
+            if (lyricTabs.none { it.option != null }) {
+                showLyricPicker = false
+                snackbarHostState.showSnackbar(context.getString(R.string.tag_lyrics_not_found))
+            }
+        }
+    }
+
+    /** 关闭弹窗并中止还在进行的收集。 */
+    fun dismissLyricPicker() {
+        lyricCollectJob?.cancel()
+        showLyricPicker = false
+        lyricCollecting = false
+    }
+
+    /** 采纳用户选中的歌词候选。 */
+    fun applyLyricOption(option: LyricsOption) {
+        dismissLyricPicker()
+        lyrics = option.lrcText
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                context.getString(R.string.tag_lyrics_pick_applied, option.sourceName),
+            )
+        }
+    }
+
     fun runFetch(action: TagFetchAction) {
+        // 匹配歌词改为多源候选弹窗，由用户挑选，不走自动聚合
+        if (action == TagFetchAction.LYRICS) {
+            startLyricPicker()
+            return
+        }
         fetchingAction = action.name
         scope.launch {
             val song = songLike()
@@ -261,21 +328,8 @@ fun TagEditorScreen(
                         }
                     }
 
-                    TagFetchAction.LYRICS -> {
-                        val fetched = metadataService.fetchMetadata(
-                            song = song,
-                            request = MetadataFetchRequest(
-                                wantLyrics = true,
-                                wantCover = false,
-                            ),
-                        ).lyrics
-                        if (fetched == null) {
-                            context.getString(R.string.tag_lyrics_not_found)
-                        } else {
-                            lyrics = fetched.lrcText
-                            context.getString(R.string.tag_fetch_done_from, fetched.sourceName)
-                        }
-                    }
+                    // LYRICS 已在 runFetch 入口改为多源挑选弹窗，不会走到这里
+                    TagFetchAction.LYRICS -> context.getString(R.string.tag_lyrics_not_found)
 
                     TagFetchAction.ALL -> {
                         val bundle = metadataService.fetchMetadata(
@@ -365,6 +419,14 @@ fun TagEditorScreen(
                             temp.delete()
                         }
                     }
+                } catch (error: SecurityException) {
+                    // SAF 目录只授权了读权限（老版本添加的目录）：写回被系统拒绝
+                    Log.e(
+                        "QYTagEditor",
+                        "标签保存失败（无写权限）: ${track.title} (${track.extension})",
+                        error,
+                    )
+                    SaveOutcome.Error(context.getString(R.string.tag_error_write_denied))
                 } catch (error: Exception) {
                     Log.e(
                         "QYTagEditor",
@@ -713,6 +775,153 @@ fun TagEditorScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingFetch = null }) {
+                    Text(text = stringResource(R.string.close))
+                }
+            },
+        )
+    }
+
+    // 多源歌词挑选：全部源 tab 一开始就铺满，命中的源挂绿豆点，按源预览全文
+    if (showLyricPicker) {
+        var selectedTab by remember { mutableStateOf(0) }
+        AlertDialog(
+            onDismissRequest = { dismissLyricPicker() },
+            title = { Text(text = stringResource(R.string.tag_lyrics_pick_title)) },
+            text = {
+                // 固定高度：候选陆续返回、切换 tab 时弹窗尺寸不再跳动
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(420.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (lyricCollecting) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Text(
+                                text = stringResource(R.string.tag_lyrics_pick_searching),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (lyricTabs.isEmpty()) {
+                        if (!lyricCollecting) {
+                            Text(text = stringResource(R.string.tag_lyrics_not_found))
+                        }
+                    } else {
+                        val index = selectedTab.coerceIn(0, lyricTabs.lastIndex)
+                        PrimaryScrollableTabRow(selectedTabIndex = index) {
+                            lyricTabs.forEachIndexed { i, tab ->
+                                Tab(
+                                    selected = i == index,
+                                    onClick = { selectedTab = i },
+                                    text = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = tab.sourceName,
+                                                maxLines = 1,
+                                            )
+                                            // 绿豆点：该源已匹配到歌词
+                                            if (tab.option != null) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(6.dp)
+                                                        .clip(RoundedCornerShape(3.dp))
+                                                        .background(Color(0xFF4CAF50)),
+                                                )
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        val scrollState = rememberScrollState()
+                        LaunchedEffect(index) { scrollState.scrollTo(0) }
+                        val option = lyricTabs[index].option
+                        when {
+                            option != null -> Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                val matchLine = listOf(option.matchTitle, option.matchArtist)
+                                    .filter(String::isNotBlank)
+                                    .joinToString(" - ")
+                                if (matchLine.isNotBlank()) {
+                                    Text(
+                                        text = matchLine,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (option.wordLevel) {
+                                    Text(
+                                        text = stringResource(R.string.tag_lyrics_pick_word_level),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                Text(
+                                    text = option.lrcText,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .verticalScroll(scrollState),
+                                )
+                            }
+
+                            lyricCollecting -> Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.tag_lyrics_pick_source_pending),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+
+                            else -> Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.tag_lyrics_pick_source_empty),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        lyricTabs.getOrNull(selectedTab)?.option?.let(::applyLyricOption)
+                    },
+                    enabled = lyricTabs.getOrNull(selectedTab)?.option != null,
+                ) {
+                    Text(text = stringResource(R.string.tag_lyrics_pick_use))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { dismissLyricPicker() }) {
                     Text(text = stringResource(R.string.close))
                 }
             },
