@@ -48,6 +48,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -80,6 +82,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -106,6 +109,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -425,11 +429,45 @@ fun QYMusicApp(
 
     // 更新弹窗：发现新版本时提示，确认后经系统下载器下载并自动拉起安装
     updateInfo?.let { info ->
+        var selectedChannel by remember(info) { mutableIntStateOf(0) }
+        val channel = info.updates[selectedChannel]
+        val selectedInfo = info.copy(apkUrl = channel.apkUrl, sharePassword = channel.sharePassword)
         AlertDialog(
             onDismissRequest = { updateInfo = null },
             title = { Text(text = stringResource(R.string.update_title, info.versionName)) },
             text = {
                 Column {
+                    GitHubLatestReleaseLink()
+                    if (info.updates.size > 1 || channel.drive.isNotBlank()) {
+                        Text(text = stringResource(R.string.update_choose_channel))
+                        Column(
+                            modifier = Modifier.heightIn(max = 160.dp)
+                                .verticalScroll(rememberScrollState()).selectableGroup(),
+                        ) {
+                            info.updates.forEachIndexed { index, option ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().selectable(
+                                        selected = selectedChannel == index,
+                                        enabled = updateDownloadId == null,
+                                        role = Role.RadioButton,
+                                        onClick = { selectedChannel = index },
+                                    ).padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RadioButton(
+                                        selected = selectedChannel == index,
+                                        onClick = null,
+                                        enabled = updateDownloadId == null,
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(text = option.drive.ifBlank {
+                                        stringResource(R.string.update_channel_fallback, index + 1)
+                                    })
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
                     if (info.notes.isNotBlank()) {
                         Text(
                             text = info.notes,
@@ -447,14 +485,15 @@ fun QYMusicApp(
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
-                    if (info.isNetdisk) {
-                        // latest.json 的 apkUrl 直接指向网盘：下载动作只能交给浏览器
+                    if (selectedInfo.isNetdisk) {
+                        // 使用所选渠道的分享链接及提取码，下载动作交给浏览器。
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = stringResource(
-                                R.string.update_netdisk_hint,
-                                info.sharePassword.ifBlank { AppUpdater.MIRROR_PASSWORD },
-                            ),
+                            text = if (channel.sharePassword.isBlank()) {
+                                stringResource(R.string.update_netdisk_no_password_hint)
+                            } else {
+                                stringResource(R.string.update_netdisk_hint, channel.sharePassword)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -489,17 +528,17 @@ fun QYMusicApp(
             confirmButton = {
                 if (updateDownloadId == null) {
                     TextButton(onClick = {
-                        if (info.isNetdisk) {
-                            openNetdiskUpdate(context, info)
+                        if (selectedInfo.isNetdisk) {
+                            openNetdiskUpdate(context, selectedInfo)
                         } else if (AppUpdater.canInstall(context)) {
-                            updateDownloadId = AppUpdater.enqueueDownload(context, info)
+                            updateDownloadId = AppUpdater.enqueueDownload(context, selectedInfo)
                         } else {
                             AppUpdater.openUnknownSourceSettings(context)
                         }
                     }) {
                         Text(
                             text = stringResource(
-                                if (info.isNetdisk) {
+                                if (selectedInfo.isNetdisk) {
                                     R.string.update_go_download
                                 } else {
                                     R.string.update_now
@@ -525,13 +564,16 @@ fun QYMusicApp(
             onDismissRequest = { updateMirrorOpen = false },
             title = { Text(text = stringResource(R.string.update_check_failed_title)) },
             text = {
-                Text(
-                    text = stringResource(
-                        R.string.update_check_failed_mirror,
-                        AppUpdater.MIRROR_PASSWORD,
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                Column {
+                    Text(
+                        text = stringResource(
+                            R.string.update_check_failed_mirror,
+                            AppUpdater.MIRROR_PASSWORD,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    GitHubLatestReleaseLink()
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -2048,6 +2090,19 @@ private const val SCREEN_SLIDE_MS = 200
 private const val SCREEN_FADE_MS = 140
 private const val MAGIC_SWITCH_LOADING_DELAY_MS = 250L
 
+@Composable
+private fun GitHubLatestReleaseLink() {
+    val context = LocalContext.current
+    TextButton(onClick = {
+        runCatching { AppUpdater.openShareLink(context, AppUpdater.LATEST_RELEASE_URL) }
+            .onFailure {
+                Toast.makeText(context, R.string.open_external_link_failed, Toast.LENGTH_SHORT).show()
+            }
+    }) {
+        Text(text = stringResource(R.string.update_github_latest_release))
+    }
+}
+
 /**
  * 网盘更新：提取码进剪贴板 + 浏览器打开分享页。
  *
@@ -2055,12 +2110,16 @@ private const val MAGIC_SWITCH_LOADING_DELAY_MS = 250L
  * 才给真实直链，DownloadManager 直连下不动，只能把下载交给浏览器。
  */
 private fun openNetdiskUpdate(context: Context, info: AppUpdater.UpdateInfo) {
-    val password = info.sharePassword.ifBlank { AppUpdater.MIRROR_PASSWORD }
-    AppUpdater.copyToClipboard(context, "QYMusic", password)
+    val password = info.sharePassword
+    if (password.isNotBlank()) AppUpdater.copyToClipboard(context, "QYMusic", password)
     AppUpdater.openShareLink(context, info.apkUrl)
     Toast.makeText(
         context,
-        context.getString(R.string.update_mirror_password_copied, password),
+        if (password.isBlank()) {
+            context.getString(R.string.update_netdisk_no_password_hint)
+        } else {
+            context.getString(R.string.update_mirror_password_copied, password)
+        },
         Toast.LENGTH_SHORT,
     ).show()
 }

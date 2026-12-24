@@ -13,7 +13,7 @@ import org.junit.Test
  */
 class AppUpdaterTest {
 
-    /** 与 apk/latest.json 保持同一结构（发布流程里手工维护的就是它）。 */
+    /** 与 apk/qymusic_latest.json 保持同一结构（发布流程里手工维护的就是它）。 */
     private val ossLatestJson = """
         {
           "versionName": "0.1.7",
@@ -35,6 +35,70 @@ class AppUpdaterTest {
     @Test
     fun simpleJsonWithoutApkUrlIsNotAnUpdate() {
         assertNull(AppUpdater.parseSimpleJson(JSONObject("""{"versionName":"0.1.8"}""")))
+    }
+
+    @Test
+    fun parsesMultipleNetdiskChannelsInOrder() {
+        val info = AppUpdater.parseSimpleJson(JSONObject("""
+            {
+              "versionName": "1.7.18", "versionCode": 66, "notes": "多渠道更新",
+              "updates": [
+                {"drive":"百度","apkUrl":"https://pan.baidu.com/s/first","password":"9f6k"},
+                {"drive":"夸克","apkUrl":"https://pan.quark.cn/s/second","password":"T7ZR"}
+              ]
+            }
+        """.trimIndent()))!!
+        assertEquals("1.7.18", info.versionName)
+        assertEquals(66L, info.versionCode)
+        assertEquals("多渠道更新", info.notes)
+        assertEquals(listOf("百度", "夸克"), info.updates.map { it.drive })
+        assertEquals(listOf("9f6k", "T7ZR"), info.updates.map { it.sharePassword })
+        assertEquals(listOf("https://pan.baidu.com/s/first", "https://pan.quark.cn/s/second"),
+            info.updates.map { it.apkUrl })
+        assertTrue(info.updates.all { it.isNetdisk })
+        assertEquals(info.updates.first().apkUrl, info.apkUrl)
+        assertEquals("9f6k", info.sharePassword)
+    }
+
+    @Test
+    fun skipsInvalidChannelsAndKeepsDirectAndPasswordlessLinks() {
+        val info = AppUpdater.parseSimpleJson(JSONObject("""
+            {
+              "versionName":"1.7.18", "apkUrl":"https://example.com/old.apk",
+              "updates":[null, "错误条目", {}, {"apkUrl":"file:///tmp/app.apk"},
+                {"drive":"夸克","apkUrl":"https://pan.quark.cn/s/open"},
+                {"drive":"直链","apkUrl":"https://example.com/new.apk","shareCode":"abcd"}]
+            }
+        """.trimIndent()))!!
+        assertEquals(2, info.updates.size)
+        assertEquals("", info.updates[0].sharePassword)
+        assertTrue(info.updates[0].isNetdisk)
+        assertFalse(info.updates[1].isNetdisk)
+        assertEquals("abcd", info.updates[1].sharePassword)
+        assertEquals("https://pan.quark.cn/s/open", info.apkUrl)
+    }
+
+    @Test
+    fun emptyOrInvalidChannelArraysFallBackToLegacyLink() {
+        for (entries in listOf("[]", "[{}]", "null")) {
+            val info = AppUpdater.parseSimpleJson(JSONObject("""
+                {"versionName":"1.7.18", "updates":$entries,
+                 "apkUrl":"https://pan.baidu.com/s/legacy", "password":"old1"}
+            """.trimIndent()))!!
+            assertEquals(1, info.updates.size)
+            assertEquals("https://pan.baidu.com/s/legacy", info.updates.single().apkUrl)
+            assertEquals("old1", info.updates.single().sharePassword)
+        }
+    }
+
+    @Test
+    fun manifestWithoutValidChannelsOrVersionIsRejected() {
+        assertNull(AppUpdater.parseSimpleJson(JSONObject(
+            """{"versionName":"1.7.18","updates":[{},null,{"apkUrl":"invalid"}]}""",
+        )))
+        assertNull(AppUpdater.parseSimpleJson(JSONObject(
+            """{"updates":[{"apkUrl":"https://example.com/app.apk"}]}""",
+        )))
     }
 
     /** latest.json 可以直接把 apkUrl 指向网盘：解析出提取码，并标记为网盘渠道。 */
@@ -110,14 +174,14 @@ class AppUpdaterTest {
     }
 
     /**
-     * 更新源固定指向香港地域的 bql-qymusic1 桶。
-     * 2026-11 踩过：桶在别的 region 时用香港 endpoint 访问会返回 403，
-     * 表现是“检查更新一直失败”，所以这里把 endpoint + bucket 钉死。
+     * 更新源固定指向北京地域 mtl-updates 桶内的专用清单。
+     * 地域、目录或文件名错误都会导致检查更新失败，必须核对完整地址。
      */
     @Test
-    fun updateSourceUsesHongKongBucket() {
-        assertTrue(
-            AppUpdater.UPDATES_URL.startsWith("https://bql-qymusic1.oss-cn-hongkong.aliyuncs.com/"),
+    fun updateSourceUsesMtlUpdatesManifest() {
+        assertEquals(
+            "https://mtl-updates.oss-cn-beijing.aliyuncs.com/qy_music/qymusic_latest.json",
+            AppUpdater.UPDATES_URL,
         )
     }
 

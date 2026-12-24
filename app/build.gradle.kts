@@ -33,8 +33,8 @@ android {
         applicationId = "com.qymusic.myapplication"
         minSdk = 24
         targetSdk = 37
-        versionCode = 64
-        versionName = "1.7.16"
+        versionCode = 67
+        versionName = "1.7.19"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

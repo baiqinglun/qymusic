@@ -43,10 +43,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qymusic.player.R
+import com.qymusic.player.data.AppUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-
-private const val GITHUB_URL = "https://github.com/baiqinglun/qymusic"
 
 @Composable
 internal fun AboutSettingsContent(
@@ -73,7 +72,7 @@ internal fun AboutSettingsContent(
             AboutInfoCard(
                 versionName = versionName,
                 onOpenGithub = {
-                    runCatching { uriHandler.openUri(GITHUB_URL) }
+                    runCatching { uriHandler.openUri(AppUpdater.PROJECT_URL) }
                 },
             )
         }
@@ -167,11 +166,18 @@ private fun AboutInfoCard(
                     .padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = stringResource(R.string.about_github),
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.about_github),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = AppUpdater.PROJECT_URL,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                     contentDescription = null,

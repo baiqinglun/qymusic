@@ -16,25 +16,24 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * 应用内更新：检查阿里云 OSS 上的 latest.json（回退 GitHub Releases），
+ * 应用内更新：检查阿里云 OSS 上的 qymusic_latest.json（回退 GitHub Releases），
  * 下载 APK 并拉起安装器。
  *
- * OSS 约定（Bucket：bql-qymusic1，地域 香港 oss-cn-hongkong，公共读，对象放 updates/ 目录）：
- *   latest.json                          ← 版本清单（每次发版最后更新它，根目录与 updates/ 各放一份）
- *   updates/QYMusic-<版本>-<时间戳>.apk   ← 安装包（文件名带版本，可长缓存）
- * 兼容旧的上传位置 `/updates/latest.json`（作为第二个源）。
+ * OSS 约定（Bucket：mtl-updates，地域 北京 oss-cn-beijing，版本清单公共读）：
+ *   qy_music/qymusic_latest.json          ← 版本清单（每次发版最后更新它）
+ *   qy_music/QYMusic-<版本>-<时间戳>.apk   ← 安装包（外部分发须使用自定义域名或网盘）
  */
 object AppUpdater {
 
     private const val LOG_TAG = "QYUpdate"
 
-    /** 主更新源：OSS 根目录的版本清单。 */
-    const val UPDATES_URL =
-        "https://bql-qymusic1.oss-cn-hongkong.aliyuncs.com/latest.json"
+    /** 项目主页与最新发布网页，供界面直接跳转。 */
+    const val PROJECT_URL = "https://github.com/baiqinglun/qymusic"
+    const val LATEST_RELEASE_URL = "$PROJECT_URL/releases/latest"
 
-    /** 早期约定的 /updates/ 目录；两种上传位置都能命中。 */
-    private const val UPDATES_URL_LEGACY =
-        "https://bql-qymusic1.oss-cn-hongkong.aliyuncs.com/updates/latest.json"
+    /** 主更新源：mtl-updates 桶 qy_music 目录中的版本清单。 */
+    const val UPDATES_URL =
+        "https://mtl-updates.oss-cn-beijing.aliyuncs.com/qy_music/qymusic_latest.json"
 
     /** 仓库最新 Release（历史渠道，作为兜底）。 */
     private const val GITHUB_UPDATES_URL =
@@ -46,7 +45,6 @@ object AppUpdater {
      */
     private val UPDATE_SOURCES = listOf(
         UPDATES_URL,
-        UPDATES_URL_LEGACY,
         GITHUB_UPDATES_URL,
     )
 
@@ -102,6 +100,14 @@ object AppUpdater {
     fun copyMirrorPassword(context: Context) =
         copyToClipboard(context, "QYMusic", MIRROR_PASSWORD)
 
+    data class UpdateChannel(
+        val drive: String,
+        val apkUrl: String,
+        val sharePassword: String = "",
+    ) {
+        val isNetdisk: Boolean get() = isNetdiskUrl(apkUrl)
+    }
+
     data class UpdateInfo(
         val versionName: String,
         val versionCode: Long,
@@ -109,6 +115,8 @@ object AppUpdater {
         val apkUrl: String,
         /** 网盘提取码；apkUrl 是直链时为空。 */
         val sharePassword: String = "",
+        /** 清单中的可选下载渠道，顺序与发布者填写的 updates 一致。 */
+        val updates: List<UpdateChannel> = listOf(UpdateChannel("", apkUrl, sharePassword)),
     ) {
         /** apkUrl 指向网盘分享页，只能跳浏览器下载。 */
         val isNetdisk: Boolean get() = isNetdiskUrl(apkUrl)
@@ -126,7 +134,7 @@ object AppUpdater {
     /**
      * 检查更新。解析两种结构：
      *  - GitHub Releases API（tag_name / body / assets[].browser_download_url）
-     *  - 简易 JSON（versionName / versionCode / notes / apkUrl）
+     *  - 简易 JSON（versionName / versionCode / notes / updates[]，兼容旧 apkUrl）
      * 返回比当前版本新的信息；无更新或全部源不可用返回 null。
      */
     suspend fun check(context: Context): UpdateInfo? =
@@ -189,16 +197,39 @@ object AppUpdater {
     }
 
     internal fun parseSimpleJson(root: JSONObject): UpdateInfo? {
-        val apkUrl = root.optString("apkUrl")
-        if (apkUrl.isBlank()) return null
-        // 网盘提取码两种常见字段名都认，方便手写 latest.json
-        val sharePassword = root.optString("password").ifBlank { root.optString("shareCode") }
+        val entries = root.optJSONArray("updates")
+        val channels = buildList {
+            if (entries != null) {
+                for (index in 0 until entries.length()) {
+                    val entry = entries.optJSONObject(index) ?: continue
+                    parseChannel(entry)?.let { add(it) }
+                }
+            }
+            // 新数组没有有效渠道时，仍兼容旧清单的顶层链接。
+            if (isEmpty()) parseChannel(root)?.let { add(it) }
+        }
+        val first = channels.firstOrNull() ?: return null
+        val versionName = root.optString("versionName").trim()
+        if (versionName.isBlank()) return null
         return UpdateInfo(
-            versionName = root.optString("versionName"),
+            versionName = versionName,
             versionCode = root.optLong("versionCode"),
             notes = root.optString("notes"),
+            apkUrl = first.apkUrl,
+            sharePassword = first.sharePassword,
+            updates = channels,
+        )
+    }
+
+    private fun parseChannel(entry: JSONObject): UpdateChannel? {
+        val apkUrl = entry.optString("apkUrl").trim()
+        val url = runCatching { URL(apkUrl) }.getOrNull() ?: return null
+        if (url.protocol !in listOf("https", "http") || url.host.isBlank()) return null
+        return UpdateChannel(
+            drive = entry.optString("drive").trim(),
             apkUrl = apkUrl,
-            sharePassword = sharePassword,
+            sharePassword = entry.optString("password").trim()
+                .ifBlank { entry.optString("shareCode").trim() },
         )
     }
 

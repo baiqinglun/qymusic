@@ -120,7 +120,7 @@ ossutil cp app-release.apk oss://bql-qymusic1/updates/QYMusic-<版本>-<时间�
 ## 4. App 侧对接清单
 
 - [ ] `apkUrl` 换成 `https://dl.<域名>/updates/QYMusic-<版本>-<时间戳>.apk`
-- [ ] 桶根目录与 `updates/` 各放一份新 `latest.json`
+- [ ] 当前版本清单上传至北京桶 `mtl-updates` 的 `qy_music/qymusic_latest.json`；本文香港桶及 `updates/` 为旧方案示例
 - [ ] 真机走一遍：设置 → 检查更新 → 下载 → 安装
-- [ ] `AppUpdaterTest.updateSourceUsesHongKongBucket` 钉的是 latest.json 的**更新源**地址，
+- [ ] `AppUpdaterTest.updateSourceUsesMtlUpdatesManifest` 钉的是版本清单的**更新源**地址，
       不钉 `apkUrl`，换下载域名不影响测试

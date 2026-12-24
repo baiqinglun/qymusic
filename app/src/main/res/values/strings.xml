@@ -599,7 +599,12 @@
     <string name="update_check_failed_mirror">更新服务器暂时不可用。可以到网盘手动下载最新安装包，提取码 %1$s。</string>
     <string name="update_mirror_open">打开网盘</string>
     <string name="update_go_download">去网盘下载</string>
-    <string name="update_netdisk_hint">将打开浏览器下载，提取码 %1$s 已复制到剪贴板</string>
+    <string name="update_netdisk_hint">将打开浏览器下载，并自动复制提取码 %1$s</string>
+    <string name="update_netdisk_no_password_hint">将打开浏览器下载此更新</string>
+    <string name="update_choose_channel">选择下载渠道</string>
+    <string name="update_github_latest_release">GitHub 最新发布 ↗</string>
+    <string name="open_external_link_failed">无法打开链接，请检查是否已安装浏览器</string>
+    <string name="update_channel_fallback">下载渠道 %1$d</string>
     <string name="clips_play_sequential">顺序播放</string>
     <string name="clips_play_shuffled">随机播放</string>
     <string name="clip_tab_basic">基础信息</string>

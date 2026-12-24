@@ -156,8 +156,10 @@ curl -I https://dl.example.com/updates/QYMusic-1.2.1-202611132000.apk
 
 ### 把 `latest.json` 也搬到京东云
 
-改 `AppUpdater.UPDATES_URL` 与 `UPDATES_URL_LEGACY`，同时改 `AppUpdaterTest.updateSourceUsesHongKongBucket`
-（它把桶名和 endpoint 钉死了，不改单测必挂）。
+当前版本清单位于北京 OSS 桶 `mtl-updates` 的 `qy_music/qymusic_latest.json`，本地发布文件为
+`apk/qymusic_latest.json`；本文其他 `latest.json` 路径为自建托管示例。
+迁移时改 `AppUpdater.UPDATES_URL`，同时改 `AppUpdaterTest.updateSourceUsesMtlUpdatesManifest`
+（它核对完整清单地址，不改单测必挂）。旧 `UPDATES_URL_LEGACY` 已移除。
 
 ---
 
