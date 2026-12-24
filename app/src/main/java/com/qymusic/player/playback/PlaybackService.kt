@@ -8,6 +8,7 @@ import androidx.core.content.IntentCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -128,6 +129,8 @@ class PlaybackService : MediaSessionService() {
                 true,
             )
             .setHandleAudioBecomingNoisy(true)
+            // 权限已经声明，但还需显式启用；由播放器在播放/暂停/释放时管理 CPU 唤醒锁。
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
             .apply {
                 repeatMode = Player.REPEAT_MODE_OFF
@@ -151,6 +154,19 @@ class PlaybackService : MediaSessionService() {
                     playoutStartSystemTimeMs: Long,
                 ) {
                     logStartupStage("AUDIO_START", player)
+                }
+
+                override fun onAudioUnderrun(
+                    eventTime: AnalyticsListener.EventTime,
+                    bufferSize: Int,
+                    bufferSizeMs: Long,
+                    elapsedSinceLastFeedMs: Long,
+                ) {
+                    Log.w("QYPlaybackLifecycle", "音频欠载：缓冲=${bufferSize}B/${bufferSizeMs}ms，距上次写入=${elapsedSinceLastFeedMs}ms")
+                }
+
+                override fun onPlayerError(eventTime: AnalyticsListener.EventTime, error: PlaybackException) {
+                    Log.e("QYPlaybackLifecycle", "播放失败：${error.errorCodeName}", error)
                 }
             },
         )

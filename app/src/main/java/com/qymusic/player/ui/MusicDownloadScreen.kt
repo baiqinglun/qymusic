@@ -472,6 +472,7 @@ fun MusicDownloadScreen(
             song = song,
             qualities = state.qualities.ifEmpty { DEFAULT_QUALITY_OPTIONS },
             sizes = state.qualitySizes,
+            cachedQualities = state.cachedQualities,
             onQuerySizes = { qualities ->
                 viewModel.queryQualitySizes(song, qualities)
             },
@@ -543,13 +544,14 @@ private fun DownloadTopBar(
 }
 
 @Composable
-private fun DownloadQualityDialog(
+internal fun DownloadQualityDialog(
     song: LxMusicSong,
     qualities: List<String>,
     sizes: Map<String, Long>,
     onQuerySizes: (List<String>) -> Unit,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
+    cachedQualities: Set<String> = emptySet(),
 ) {
     LaunchedEffect(song.sourceKey, song.id, qualities) {
         onQuerySizes(qualities)
@@ -582,7 +584,16 @@ private fun DownloadQualityDialog(
                             modifier = Modifier.weight(1f),
                             textAlign = TextAlign.Start,
                         )
-                        QualitySizeText(size = size)
+                        Column(horizontalAlignment = Alignment.End) {
+                            QualitySizeText(size = size)
+                            if (buildTaskId(song, quality) in cachedQualities) {
+                                Text(
+                                    text = stringResource(R.string.download_cached_save),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
                     }
                 }
             }

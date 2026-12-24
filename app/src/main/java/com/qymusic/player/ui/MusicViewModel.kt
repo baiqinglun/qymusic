@@ -159,6 +159,8 @@ data class PlayerUiState(
     val positionMs: Long = 0L,
     /** 采样到 [positionMs] 时的 SystemClock.elapsedRealtime()，UI 据此做进度插值。 */
     val positionAnchorElapsedMs: Long = 0L,
+    /** 用户跳转或单曲重播的代次，界面据此区分真实回退与采样抖动。 */
+    val positionDiscontinuity: Long = 0L,
     val durationMs: Long = 0L,
     val bufferedPositionMs: Long = 0L,
     /** 在线曲目已写入缓存的字节数与百分比；总大小未知时百分比为 null。 */
@@ -413,6 +415,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var cacheProgressJob: Job? = null
     @Volatile
     private var cacheProgressVisible = false
+    private var cacheProgressPageVisible = false
+    private var playbackUiActive = false
     /** 链接失效重试时记住原位置；重新解析后从该位置续播。 */
     private var retryPositionMs: Long? = null
     private var retryTrackId: String? = null
@@ -451,6 +455,25 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var pauseWhenTrackEnds = false
 
     private val playerListener = object : Player.Listener {
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT ||
+                reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION
+            ) {
+                _playerState.update {
+                    it.copy(
+                        positionMs = newPosition.positionMs.coerceAtLeast(0L),
+                        positionAnchorElapsedMs = SystemClock.elapsedRealtime(),
+                        positionDiscontinuity = it.positionDiscontinuity + 1L,
+                    )
+                }
+            }
+        }
+
         override fun onEvents(player: Player, events: Player.Events) {
             syncControllerState()
             persistPlaybackMemory(force = !player.playWhenReady)
@@ -1064,18 +1087,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var beforePreviewOnlineSongs: List<LxMusicSong>? = null
 
     /** 重新统计缓存条目（进入缓存页 / 缓存变化后调用）。 */
-    fun refreshPreviewCacheItems() {
+    fun refreshPreviewCacheItems() =
         viewModelScope.launch(Dispatchers.IO) {
             _previewCacheItems.value = buildPreviewCacheItems()
         }
-    }
 
     /** 读 SimpleCache 会碰磁盘索引，统一在 IO 线程算完再提交。 */
     private fun buildPreviewCacheItems(): List<PreviewCacheItem> =
-        previewCacheRegistry.entries().map { entry ->
+        previewCacheRegistry.entries().mapNotNull { entry ->
+            val bytes = PlaybackCache.cachedBytes(app, entry.cacheKey)
+            if (bytes <= 0L) return@mapNotNull null
             PreviewCacheItem(
                 entry = entry,
-                cachedBytes = PlaybackCache.cachedBytes(app, entry.cacheKey),
+                cachedBytes = bytes,
             )
         }
 
@@ -1340,6 +1364,20 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * 离开页面立刻停，避免后台无意义地读磁盘索引。
      */
     fun setCacheProgressVisible(visible: Boolean) {
+        cacheProgressPageVisible = visible
+        updateCacheProgressPolling()
+    }
+
+    /** 只控制界面采样；后台听歌、统计、队列切歌和睡眠定时器继续运行。 */
+    fun setPlaybackUiActive(active: Boolean) {
+        if (playbackUiActive == active) return
+        playbackUiActive = active
+        if (active) syncControllerState()
+        updateCacheProgressPolling()
+    }
+
+    private fun updateCacheProgressPolling() {
+        val visible = playbackUiActive && cacheProgressPageVisible
         cacheProgressVisible = visible
         if (!visible) {
             cacheProgressJob?.cancel()
@@ -2948,16 +2986,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         .takeIf { it != C.TIME_UNSET && it >= 0L }
                         ?: 0L
                     val currentTrack = _playerState.value.currentTrack
-                    _playerState.update {
-                        it.copy(
-                            positionMs = activeController.currentPosition.coerceAtLeast(0L),
-                            positionAnchorElapsedMs = SystemClock.elapsedRealtime(),
-                            durationMs = duration.takeIf { value -> value > 0L }
-                                ?: currentTrack?.durationMs
-                                ?: 0L,
-                            bufferedPositionMs = activeController.bufferedPosition
-                                .coerceAtLeast(0L),
-                        )
+                    if (playbackUiActive) {
+                        _playerState.update {
+                            it.copy(
+                                positionMs = activeController.currentPosition.coerceAtLeast(0L),
+                                positionAnchorElapsedMs = SystemClock.elapsedRealtime(),
+                                durationMs = duration.takeIf { value -> value > 0L }
+                                    ?: currentTrack?.durationMs
+                                    ?: 0L,
+                                bufferedPositionMs = activeController.bufferedPosition.coerceAtLeast(0L),
+                            )
+                        }
                     }
                     updateListeningStats(activeController)
                     persistPlaybackMemory()
@@ -2976,7 +3015,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                delay(POSITION_REFRESH_MS)
+                // 片段结束仍需精确检查，其余后台任务每秒采样一次即可。
+                val playingClip = activeController?.currentMediaItem?.mediaId?.startsWith("clip:") == true
+                delay(if (playbackUiActive || playingClip) POSITION_REFRESH_MS else BACKGROUND_POSITION_REFRESH_MS)
             }
         }
     }
@@ -3591,6 +3632,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         const val ONLINE_TRACK_ID_PREFIX = "online:"
         val ONLINE_URI_SCHEMES = setOf("http", "https")
         const val POSITION_REFRESH_MS = 200L
+        const val BACKGROUND_POSITION_REFRESH_MS = 1_000L
         /** 在线封面/歌词/大小探测的单路超时；任何一路超时都不许挡住播放。 */
         const val METADATA_FETCH_TIMEOUT_MS = 3_000L
         /** 播放页可见时缓存进度的轮询间隔。 */

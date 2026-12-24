@@ -49,6 +49,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -125,6 +127,8 @@ data class MusicDownloadUiState(
     val metadataPlugins: MetadataPluginsUiState = MetadataPluginsUiState(),
     /** 音质 → 文件大小（字节）探测结果；key 同任务 id，-1 表示探测失败。 */
     val qualitySizes: Map<String, Long> = emptyMap(),
+    /** 完整缓存对应的任务 id；用于音质选择框显示「保存到本地」。 */
+    val cachedQualities: Set<String> = emptySet(),
     val namingFormat: DownloadNamingFormat = DownloadNamingFormat.TITLE_ARTIST,
     /** 抓取歌词偏好：true 优先逐字，false 优先普通。 */
     val lyricsPreferWordLevel: Boolean = true,
@@ -147,6 +151,9 @@ class MusicDownloadViewModel(application: Application) : AndroidViewModel(applic
     val state: StateFlow<MusicDownloadUiState> = _state.asStateFlow()
 
     private var previewJob: Job? = null
+    private val downloadResolveMutex = Mutex()
+    private val qualityProbeJobs = mutableMapOf<String, Job>()
+    private val restoredDownloadSongs = mutableMapOf<String, LxMusicSong>()
 
     /** 点击序号：解析晚到 / 已取消时用它丢弃旧结果，避免串到新歌上。 */
     private var previewSequence = 0L
@@ -405,20 +412,38 @@ class MusicDownloadViewModel(application: Application) : AndroidViewModel(applic
         _state.update { it.copy(selectedQuality = quality) }
     }
 
-    /** 并行探测各音质的文件大小，供音质选择框展示。 */
+    fun qualitiesForSong(song: LxMusicSong, cached: List<String> = emptyList()): List<String> =
+        (runtime.loadedCapabilities.firstOrNull { it.key == song.sourceKey }?.qualities
+            .orEmpty().ifEmpty { DEFAULT_QUALITIES } + cached).filter(String::isNotBlank).distinct()
+
+    /** 完整缓存优先；音源解析串行执行，避免音质探测互相抢 WebView。 */
     fun queryQualitySizes(song: LxMusicSong, qualities: List<String>) {
-        val pending = qualities.distinct().filter { quality ->
-            _state.value.qualitySizes[qualitySizeKey(song, quality)] == null
-        }
-        if (pending.isEmpty()) return
-        pending.forEach { quality ->
-            viewModelScope.launch {
+        val songKey = "${song.sourceKey}|${song.id}|"
+        qualityProbeJobs[songKey]?.cancel()
+        qualityProbeJobs[songKey] = viewModelScope.launch {
+            val cached = repository.cachedQualities(song)
+                .mapKeys { (quality, _) -> qualitySizeKey(song, quality) }
+            _state.update {
+                it.copy(
+                    cachedQualities = it.cachedQualities.filterNot { key -> key.startsWith(songKey) }.toSet() + cached.keys,
+                    qualitySizes = it.qualitySizes + cached,
+                )
+            }
+            val pending = qualities.distinct().filter { quality ->
+                _state.value.qualitySizes[qualitySizeKey(song, quality)] == null
+            }
+            for (quality in pending) {
                 val size = runCatching {
-                    val url = runtime.resolveUrl(song, quality)
+                    val url = downloadResolveMutex.withLock {
+                        runtime.resolveUrl(restoreDownloadSong(song), quality)
+                    }
                     withContext(Dispatchers.IO) {
                         repository.probeSize(url, song.sourceKey)
                     }
-                }.getOrElse { -1L }
+                }.getOrElse {
+                    if (it is CancellationException) throw it
+                    -1L
+                }
                 _state.update {
                     it.copy(
                         qualitySizes = it.qualitySizes +
@@ -427,6 +452,27 @@ class MusicDownloadViewModel(application: Application) : AndroidViewModel(applic
                 }
             }
         }
+    }
+
+    /** 老缓存未保存音源原始字段时，按同平台同 id 补回；禁止拿空 JSON 请求其他音质。 */
+    private suspend fun restoreDownloadSong(song: LxMusicSong): LxMusicSong {
+        if (org.json.JSONObject(song.rawJson).length() > 0) return song
+        val key = OnlinePlaybackRegistry.trackId(song.sourceKey, song.id)
+        restoredDownloadSongs[key]?.let { return it }
+        val record = com.qymusic.player.data.PreviewCacheRegistry(getApplication()).entries()
+            .asSequence().filter { it.songId == song.id && it.sourceKey == song.sourceKey }
+            .mapNotNull { OnlinePlaybackRegistry.find(it.cacheKey) }.firstOrNull()
+        if (record != null && org.json.JSONObject(record.rawJson).length() > 0) {
+            return song.copy(rawJson = record.rawJson, coverUrl = record.coverUrl)
+                .also { restoredDownloadSongs[key] = it }
+        }
+        val option = _state.value.searchSources.firstOrNull {
+            it.builtin?.key == song.sourceKey || it.capabilityKey == song.sourceKey
+        } ?: throw IllegalStateException("音源尚未就绪，请加载音源后重试")
+        return (fetchSearchPage(option, "${song.title} ${song.artist}".trim(), 1)
+            .songs.firstOrNull { it.id == song.id && it.sourceKey == song.sourceKey }
+            ?: throw IllegalStateException("旧缓存缺少音源信息，请重新搜索该歌曲后下载其他音质"))
+            .also { restoredDownloadSongs[key] = it }
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -822,6 +868,7 @@ class MusicDownloadViewModel(application: Application) : AndroidViewModel(applic
         val taskId = "${song.sourceKey}|${song.id}|$quality"
         val existing = _state.value.downloads[taskId]
         if (existing?.isActive == true) return
+        qualityProbeJobs.remove("${song.sourceKey}|${song.id}|")?.cancel()
         val embedOptions = _state.value.embedOptions
         _state.update { current ->
             current.copy(
@@ -841,11 +888,11 @@ class MusicDownloadViewModel(application: Application) : AndroidViewModel(applic
             val requestedQuality = quality
             val candidates = downloadQualityCandidates(
                 current = requestedQuality,
-                available = _state.value.qualities,
+                available = qualitiesForSong(song),
             )
             for (candidateQuality in candidates) {
+                var pendingForCleanup: PendingAudioDownload? = null
                 try {
-                    val url = runtime.resolveUrl(song, candidateQuality)
                     updateTask(taskId) {
                         it.copy(
                             quality = candidateQuality,
@@ -853,11 +900,7 @@ class MusicDownloadViewModel(application: Application) : AndroidViewModel(applic
                             message = null,
                         )
                     }
-                    val pending = repository.download(
-                        url = url,
-                        song = song,
-                        namingFormat = _state.value.namingFormat,
-                    ) { downloaded, total ->
+                    val progress: (Long, Long) -> Unit = { downloaded, total ->
                         updateTask(taskId) {
                             it.copy(
                                 downloadedBytes = downloaded,
@@ -866,6 +909,17 @@ class MusicDownloadViewModel(application: Application) : AndroidViewModel(applic
                             )
                         }
                     }
+                    val pending = repository.downloadCached(
+                        song = song,
+                        quality = candidateQuality,
+                        namingFormat = _state.value.namingFormat,
+                        onProgress = progress,
+                    ) ?: run {
+                        val downloadSong = downloadResolveMutex.withLock { restoreDownloadSong(song) }
+                        val url = downloadResolveMutex.withLock { runtime.resolveUrl(downloadSong, candidateQuality) }
+                        repository.download(url, downloadSong, _state.value.namingFormat, progress)
+                    }
+                    pendingForCleanup = pending
                     updateTask(taskId) {
                         it.copy(
                             phase = MusicDownloadPhase.EMBEDDING,
@@ -875,12 +929,18 @@ class MusicDownloadViewModel(application: Application) : AndroidViewModel(applic
                     val embedNote = runCatching {
                         embedMetadata(pending, song, embedOptions)
                     }.onFailure { error ->
+                        if (error is CancellationException) throw error
                         Log.w(EMBED_LOG_TAG, "标签嵌入失败: ${error.message}")
                     }.getOrNull()
                     val result = repository.commit(
                         pending = pending,
                         destinationTreeUri = destinationTreeUri,
                     )
+                    repository.removeDownloadedCache(song)
+                    val songKey = "${song.sourceKey}|${song.id}|"
+                    _state.update {
+                        it.copy(cachedQualities = it.cachedQualities.filterNot { key -> key.startsWith(songKey) }.toSet())
+                    }
                     updateTask(taskId) {
                         it.copy(
                             quality = candidateQuality,
@@ -919,6 +979,8 @@ class MusicDownloadViewModel(application: Application) : AndroidViewModel(applic
                 } catch (error: Exception) {
                     lastError = error
                     break
+                } finally {
+                    pendingForCleanup?.tempFile?.delete()
                 }
             }
             val error = lastError ?: IllegalStateException("下载失败")
@@ -1299,7 +1361,7 @@ class MusicDownloadViewModel(application: Application) : AndroidViewModel(applic
     ): List<String> {
         val preferred = listOf(current, "128k", "320k", "flac", "flac24bit", "24bit")
         val allowed = available.ifEmpty { preferred }
-        return preferred.filter(allowed::contains).distinct().ifEmpty { listOf(current) }
+        return (listOf(current) + preferred.filter(allowed::contains)).distinct()
     }
 
     /**

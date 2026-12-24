@@ -88,28 +88,23 @@ import java.util.Locale
  */
 @Composable
 fun rememberLivePositionMs(playerState: PlayerUiState): Long {
+    val uiActive = LocalPlaybackUiActive.current
     val state by rememberUpdatedState(playerState)
     var positionMs by remember(state.currentTrack?.id) {
         mutableLongStateOf(state.positionMs)
     }
-    LaunchedEffect(state.currentTrack?.id) {
+    LaunchedEffect(state.currentTrack?.id, uiActive) {
+        if (!uiActive) return@LaunchedEffect
         while (isActive) {
             val snapshot = state
-            positionMs = if (
-                snapshot.isPlaying &&
-                snapshot.positionAnchorElapsedMs > 0L
-            ) {
-                val wallMs = SystemClock.elapsedRealtime() - snapshot.positionAnchorElapsedMs
-                val extrapolated = snapshot.positionMs + (snapshot.speed * wallMs).toLong()
-                val anchored = extrapolated.coerceAtLeast(snapshot.positionMs)
-                if (snapshot.durationMs > 0L) {
-                    anchored.coerceAtMost(snapshot.durationMs)
-                } else {
-                    anchored
-                }
-            } else {
-                snapshot.positionMs
-            }
+            positionMs = interpolatedPlaybackPosition(
+                positionMs = snapshot.positionMs,
+                anchorElapsedMs = snapshot.positionAnchorElapsedMs,
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+                speed = snapshot.speed,
+                durationMs = snapshot.durationMs,
+                playing = snapshot.isPlaying,
+            )
             // 播放中逐帧推进；暂停时降低频率等锚点更新即可（数值不变不会触发重组）
             if (snapshot.isPlaying) {
                 withFrameNanos { }

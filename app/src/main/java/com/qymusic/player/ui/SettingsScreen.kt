@@ -16,6 +16,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -425,6 +427,10 @@ fun SettingsScreen(
                                     title = stringResource(R.string.lyrics_settings),
                                     icon = Icons.Rounded.Lyrics,
                                 ) {
+                                    LyricSettingHeader(
+                                        label = stringResource(R.string.lyric_alignment),
+                                        value = stringResource(lyricAlignmentLabel(settings.lyricAlignment)),
+                                    )
                                     ChoiceSegmented(
                                         options = listOf(
                                             LyricAlignment.LEFT to
@@ -503,24 +509,11 @@ fun SettingsScreen(
                                             onCheckedChange = onLyricCenterStartEndChange,
                                         )
                                     }
-                                    Text(
-                                        text = stringResource(R.string.lyric_word_animation),
-                                        style = MaterialTheme.typography.bodyMedium,
+                                    LyricSettingHeader(
+                                        label = stringResource(R.string.lyric_word_animation),
+                                        value = stringResource(lyricStyleLabel(settings.lyricWordAnimationStyle)),
                                     )
-                                    ChoiceSegmented(
-                                        options = listOf(
-                                            LyricWordAnimationStyle.HIGHLIGHT to
-                                                stringResource(
-                                                    R.string.lyric_word_animation_highlight,
-                                                ),
-                                            LyricWordAnimationStyle.STAR to
-                                                stringResource(
-                                                    R.string.lyric_word_animation_star,
-                                                ),
-                                        ),
-                                        selected = settings.lyricWordAnimationStyle,
-                                        onSelected = onLyricWordAnimationStyleChange,
-                                    )
+                                    LyricStylePicker(settings.lyricWordAnimationStyle, onLyricWordAnimationStyleChange)
                                 }
 
                                 SettingsCategory.PLAYBACK -> SettingsSection(

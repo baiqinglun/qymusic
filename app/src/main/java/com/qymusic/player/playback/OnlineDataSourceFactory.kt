@@ -55,7 +55,11 @@ class OnlineDataSourceFactory(
             listeners.forEach(source::addTransferListener)
             active = source
             return try {
-                val length = source.open(dataSpec)
+                // CacheDataSink 只有收到此标记才会按 512KB 提交分片，否则整首读完前大小始终为 0。
+                val cacheSpec = dataSpec.buildUpon()
+                    .setFlags(dataSpec.flags or DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION)
+                    .build()
+                val length = source.open(cacheSpec)
                 recordContentLength(dataSpec, source)
                 length
             } catch (error: IOException) {

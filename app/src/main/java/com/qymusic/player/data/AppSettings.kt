@@ -31,6 +31,12 @@ enum class LyricAlignment {
 enum class LyricWordAnimationStyle {
     HIGHLIGHT,
     STAR,
+    RETRO,
+    GRAVITY,
+    IMMERSIVE,
+    COLLAGE,
+    DEPTH,
+    GEARS,
 }
 
 /**
@@ -117,7 +123,7 @@ data class AppSettings(
     val lyricInactiveBlurDp: Float = 2.5f,
     /** 是否让正在播放的歌词行固定在视口中央。 */
     val lyricCenterStartEnd: Boolean = true,
-    /** 逐字歌词的动画样式。 */
+    /** 歌词显示样式，兼容原有逐字效果的持久化选项。 */
     val lyricWordAnimationStyle: LyricWordAnimationStyle =
         LyricWordAnimationStyle.HIGHLIGHT,
     /** 播放页底部快捷按钮的显示与顺序。 */

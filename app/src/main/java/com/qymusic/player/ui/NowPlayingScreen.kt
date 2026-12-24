@@ -42,6 +42,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -415,6 +416,7 @@ fun NowPlayingScreen(
     var karaokeOpen by rememberSaveable { mutableStateOf(false) }
     var karaokePreviewOpen by rememberSaveable { mutableStateOf(false) }
     var landscapeMode by rememberSaveable { mutableStateOf(false) }
+    var showLyricsPageSettings by remember(track.id) { mutableStateOf(false) }
     // 评论页：点击评论入口跳转的全屏页面，支持新增与回复。
     var showCommentPage by rememberSaveable { mutableStateOf(false) }
     // 更多菜单：查看歌曲信息弹窗；分享走系统分享面板。
@@ -616,20 +618,25 @@ fun NowPlayingScreen(
                 state = pagerState,
                 // 相邻那一页提前组合好，左右滑过去时不会先空一帧。
                 beyondViewportPageCount = 1,
+                userScrollEnabled = !showLyricsPageSettings,
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
                 if (page % 2 == 0) {
                     if (pagerState.targetPage == page) {
                         LyricsPage(
+                            onOpenSettings = { showLyricsPageSettings = true },
+                            lyricInteractionEnabled = !showLyricsPageSettings,
                             lyricsState = lyricsState,
                             positionMs = playerState.positionMs,
+                            positionDiscontinuity = playerState.positionDiscontinuity,
                             blurredCover = blurredCover,
                             backgroundMotion = backgroundMotion,
                             backgroundMotionEnabled = settings.musicReactiveBackground,
                             settings = settings,
                             // 只有当前显示的歌词页才做逐字补间，隐藏页只按进度对齐。
                             animate = pagerState.currentPage == page,
-                            onPlayFrom = { positionMs ->
+                            onPlayFrom = onLyricTap@{ positionMs ->
+                                if (showLyricsPageSettings) return@onLyricTap
                                 // 片段播放时点到片段范围之外的歌词行：先弹窗确认，不直接跳。
                                 val clip = activeClip
                                 if (clip != null &&
@@ -685,6 +692,7 @@ fun NowPlayingScreen(
                         onShareTrack = onShareCurrentTrack,
                         onPlayerQuickActionsChange = onPlayerQuickActionsChange,
                         onCoverStyleChange = onCoverStyleChange,
+                        onOpenLyricSettings = { showLyricsPageSettings = true },
                         onCoverClick = {
                             scope.launch {
                                 pagerState.animateScrollToPage(
@@ -723,13 +731,6 @@ fun NowPlayingScreen(
                         onPlaybackSpeedChange = onPlaybackSpeedChange,
                         onPitchSemitonesChange = onPitchSemitonesChange,
                         onMusicReactiveBackgroundChange = onMusicReactiveBackgroundChange,
-                        onLyricAlignmentChange = onLyricAlignmentChange,
-                        onLyricFontScaleChange = onLyricFontScaleChange,
-                        onLyricBoldChange = onLyricBoldChange,
-                        onLyricInactiveBlurChange = onLyricInactiveBlurChange,
-                        onLyricOffsetChange = onLyricOffsetChange,
-                        onLyricCenterStartEndChange = onLyricCenterStartEndChange,
-                        onLyricWordAnimationStyleChange = onLyricWordAnimationStyleChange,
                         vocalSplitMode = vocalSplitMode,
                         onVocalSplitModeChange = onVocalSplitModeChange,
                         audioEffectStatus = audioEffectStatus,
@@ -762,17 +763,21 @@ fun NowPlayingScreen(
                         },
                 )
                 LandscapeLyricsPlayer(
+                    onOpenSettings = { showLyricsPageSettings = true },
+                    lyricInteractionEnabled = !showLyricsPageSettings,
                     spectrumState = spectrumState,
                     artwork = displayArtwork,
                     isPlaying = playerState.showPauseIcon,
                     lyricsState = lyricsState,
                     positionMs = playerState.positionMs,
+                    positionDiscontinuity = playerState.positionDiscontinuity,
                     settings = settings,
                     blurredCover = blurredCover,
                     backgroundMotion = backgroundMotion,
                     backgroundMotionEnabled = settings.musicReactiveBackground,
                     onExit = { landscapeMode = false },
-                    onPlayFrom = { seekMs ->
+                    onPlayFrom = onLandscapeLyricTap@{ seekMs ->
+                        if (showLyricsPageSettings) return@onLandscapeLyricTap
                         // 横屏歌词同样受片段范围约束：范围外先弹窗确认。
                         val clip = activeClip
                         if (clip != null && (seekMs < clip.startMs || seekMs > clip.endMs)) {
@@ -784,6 +789,34 @@ fun NowPlayingScreen(
                             }
                         }
                     },
+                )
+            }
+        }
+
+        if (showLyricsPageSettings) {
+            val scheme = MaterialTheme.colorScheme.copy(
+                onBackground = Color.White,
+                onSurface = Color.White,
+                onSurfaceVariant = Color.White.copy(alpha = 0.78f),
+                outline = Color.White.copy(alpha = 0.30f),
+            )
+            PlaybackBottomSheet(
+                onDismiss = { showLyricsPageSettings = false },
+                blurredCover = blurredCover,
+                playbackScheme = scheme,
+                title = stringResource(R.string.lyrics_settings),
+                scrollable = true,
+            ) {
+                LyricSettingsSheetContent(
+                    settings = settings,
+                    lyricOffsetMs = lyricOffsetMs,
+                    onAlignmentChange = onLyricAlignmentChange,
+                    onFontScaleChange = onLyricFontScaleChange,
+                    onBoldChange = onLyricBoldChange,
+                    onInactiveBlurChange = onLyricInactiveBlurChange,
+                    onLyricOffsetChange = onLyricOffsetChange,
+                    onCenterStartEndChange = onLyricCenterStartEndChange,
+                    onWordAnimationStyleChange = onLyricWordAnimationStyleChange,
                 )
             }
         }
@@ -913,6 +946,7 @@ private fun PlaybackPage(
     onShareTrack: () -> Unit,
     onPlayerQuickActionsChange: (List<PlayerQuickAction>) -> Unit,
     onCoverStyleChange: (CoverStyle) -> Unit,
+    onOpenLyricSettings: () -> Unit,
     onCoverClick: () -> Unit,
     onOpenKaraoke: () -> Unit,
     onSelectQueueIndex: (Int) -> Unit,
@@ -940,13 +974,6 @@ private fun PlaybackPage(
     onPlaybackSpeedChange: (Float) -> Unit,
     onPitchSemitonesChange: (Float) -> Unit,
     onMusicReactiveBackgroundChange: (Boolean) -> Unit,
-    onLyricAlignmentChange: (LyricAlignment) -> Unit,
-    onLyricFontScaleChange: (Float) -> Unit,
-    onLyricBoldChange: (Boolean) -> Unit,
-    onLyricInactiveBlurChange: (Float) -> Unit,
-    onLyricOffsetChange: (Long) -> Unit,
-    onLyricCenterStartEndChange: (Boolean) -> Unit,
-    onLyricWordAnimationStyleChange: (LyricWordAnimationStyle) -> Unit,
     vocalSplitMode: VocalSplitMode,
     onVocalSplitModeChange: (VocalSplitMode) -> Unit,
     audioEffectStatus: String,
@@ -967,7 +994,6 @@ private fun PlaybackPage(
     var showEqualizer by remember(track.id) { mutableStateOf(false) }
     var showSleepTimerSheet by remember(track.id) { mutableStateOf(false) }
     var showMagicSheet by remember(track.id) { mutableStateOf(false) }
-    var showLyricSettingsSheet by remember(track.id) { mutableStateOf(false) }
     var showBackgroundSettingsSheet by remember(track.id) { mutableStateOf(false) }
     var showPlayerActionsSheet by remember(track.id) { mutableStateOf(false) }
     var showCoverStyleSheet by remember(track.id) { mutableStateOf(false) }
@@ -981,7 +1007,7 @@ private fun PlaybackPage(
     val rowActions = remember(allOrderedActions) { allOrderedActions.take(4) }
     val onPlayerAction: (PlayerQuickAction) -> Unit = { action ->
         when (action) {
-            PlayerQuickAction.LYRIC_SETTINGS -> showLyricSettingsSheet = true
+            PlayerQuickAction.LYRIC_SETTINGS -> onOpenLyricSettings()
             PlayerQuickAction.BACKGROUND_SETTINGS -> showBackgroundSettingsSheet = true
             PlayerQuickAction.SLEEP_TIMER -> showSleepTimerSheet = true
             PlayerQuickAction.MAGIC -> showMagicSheet = true
@@ -1450,28 +1476,6 @@ private fun PlaybackPage(
         }
     }
 
-    if (showLyricSettingsSheet) {
-        PlaybackBottomSheet(
-            onDismiss = { showLyricSettingsSheet = false },
-            blurredCover = blurredCover,
-            playbackScheme = playbackScheme,
-            title = stringResource(R.string.lyrics_settings),
-            scrollable = true,
-        ) {
-            LyricSettingsSheetContent(
-                settings = settings,
-                lyricOffsetMs = lyricOffsetMs,
-                onAlignmentChange = onLyricAlignmentChange,
-                onFontScaleChange = onLyricFontScaleChange,
-                onBoldChange = onLyricBoldChange,
-                onInactiveBlurChange = onLyricInactiveBlurChange,
-                onLyricOffsetChange = onLyricOffsetChange,
-                onCenterStartEndChange = onLyricCenterStartEndChange,
-                onWordAnimationStyleChange = onLyricWordAnimationStyleChange,
-            )
-        }
-    }
-
     if (showBackgroundSettingsSheet) {
         PlaybackBottomSheet(
             onDismiss = { showBackgroundSettingsSheet = false },
@@ -1792,8 +1796,11 @@ private fun PlaylistPickerList(
 
 @Composable
 private fun LyricsPage(
+    onOpenSettings: () -> Unit,
+    lyricInteractionEnabled: Boolean,
     lyricsState: LyricsUiState,
     positionMs: Long,
+    positionDiscontinuity: Long,
     blurredCover: Bitmap,
     backgroundMotion: Float,
     backgroundMotionEnabled: Boolean,
@@ -1812,9 +1819,12 @@ private fun LyricsPage(
         LyricsPanel(
             lyricsState = lyricsState,
             positionMs = positionMs,
+            positionDiscontinuity = positionDiscontinuity,
             settings = settings,
             animate = animate,
             onPlayFrom = onPlayFrom,
+            onOpenSettings = onOpenSettings,
+            lyricInteractionEnabled = lyricInteractionEnabled,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
@@ -2611,11 +2621,9 @@ private fun LyricSettingsSheetContent(
         },
         neutralValue = 0f,
     )
-    Text(
-        text = stringResource(R.string.lyric_alignment),
-        modifier = Modifier.padding(bottom = 6.dp),
-        style = MaterialTheme.typography.bodyMedium,
-        color = Color.White.copy(alpha = 0.76f),
+    LyricSettingHeader(
+        label = stringResource(R.string.lyric_alignment),
+        value = stringResource(lyricAlignmentLabel(settings.lyricAlignment)),
     )
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -2647,6 +2655,7 @@ private fun LyricSettingsSheetContent(
             SettingsStore.MAX_LYRIC_FONT_SCALE,
         valueFormatter = { value -> "${(value * 100).roundToInt()}%" },
         onValueChange = onFontScaleChange,
+        labelWidth = 112.dp,
         modifier = Modifier.padding(top = 10.dp),
     )
     Row(
@@ -2677,6 +2686,7 @@ private fun LyricSettingsSheetContent(
             SettingsStore.MAX_LYRIC_INACTIVE_BLUR_DP,
         valueFormatter = { value -> "%.1f dp".format(value) },
         onValueChange = onInactiveBlurChange,
+        labelWidth = 112.dp,
     )
     Row(
         modifier = Modifier
@@ -2688,7 +2698,7 @@ private fun LyricSettingsSheetContent(
                     onCenterStartEndChange(!settings.lyricCenterStartEnd)
                 },
             )
-            .padding(horizontal = 12.dp, vertical = 14.dp),
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -2702,45 +2712,13 @@ private fun LyricSettingsSheetContent(
             onCheckedChange = onCenterStartEndChange,
         )
     }
-    Text(
-        text = stringResource(R.string.lyric_word_animation),
-        modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
-        style = MaterialTheme.typography.bodyMedium,
-        color = Color.White.copy(alpha = 0.76f),
+    Spacer(Modifier.height(10.dp))
+    LyricSettingHeader(
+        label = stringResource(R.string.lyric_word_animation),
+        value = stringResource(lyricStyleLabel(settings.lyricWordAnimationStyle)),
     )
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        FilterChip(
-            selected = settings.lyricWordAnimationStyle ==
-                LyricWordAnimationStyle.HIGHLIGHT,
-            onClick = {
-                onWordAnimationStyleChange(LyricWordAnimationStyle.HIGHLIGHT)
-            },
-            label = {
-                Text(text = stringResource(R.string.lyric_word_animation_highlight))
-            },
-            modifier = Modifier.weight(1f),
-        )
-        FilterChip(
-            selected = settings.lyricWordAnimationStyle == LyricWordAnimationStyle.STAR,
-            onClick = {
-                onWordAnimationStyleChange(LyricWordAnimationStyle.STAR)
-            },
-            label = {
-                Text(text = stringResource(R.string.lyric_word_animation_star))
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Rounded.Star,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-            },
-            modifier = Modifier.weight(1f),
-        )
-    }
+    Spacer(Modifier.height(8.dp))
+    LyricStylePicker(settings.lyricWordAnimationStyle, onWordAnimationStyleChange)
 }
 
 @Composable
@@ -3127,14 +3105,16 @@ private const val VINYL_ROTATION_PERIOD_MS = 18_000f
 @Composable
 private fun rememberDiscRotation(isPlaying: Boolean): State<Float> {
     val rotation = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
+    val uiActive = LocalPlaybackUiActive.current
+    LaunchedEffect(isPlaying, uiActive) {
+        if (!isPlaying || !uiActive) return@LaunchedEffect
         var lastFrameNanos = 0L
         while (true) {
             val frameNanos = withFrameNanos { it }
             if (lastFrameNanos != 0L) {
-                rotation.floatValue = (rotation.floatValue + (frameNanos - lastFrameNanos) /
-                    1_000_000f / VINYL_ROTATION_PERIOD_MS * 360f) % 360f
+                rotation.floatValue = advancePlaybackRotation(
+                    rotation.floatValue, frameNanos - lastFrameNanos, VINYL_ROTATION_PERIOD_MS,
+                )
             }
             lastFrameNanos = frameNanos
         }
@@ -3579,9 +3559,35 @@ internal fun LyricsPanel(
     onPlayFrom: (Long) -> Unit,
     karaokeMode: Boolean = false,
     modifier: Modifier = Modifier,
+    positionDiscontinuity: Long = 0L,
+    onOpenSettings: (() -> Unit)? = null,
+    lyricInteractionEnabled: Boolean = true,
 ) {
+    val uiActive = LocalPlaybackUiActive.current
+    val latestOpenSettings by rememberUpdatedState(onOpenSettings)
+    val latestSeekEnabled by rememberUpdatedState(lyricInteractionEnabled)
+    val latestOnPlayFrom by rememberUpdatedState(onPlayFrom)
+    // 统一保护所有歌词样式：设置弹窗中切换样式时禁止旧手势触发跳播。
+    val guardedOnPlayFrom: (Long) -> Unit = remember {
+        { target -> if (latestSeekEnabled) latestOnPlayFrom(target) }
+    }
     Box(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().then(
+            if (onOpenSettings != null && lyricInteractionEnabled) Modifier.pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val longPress = awaitLongPressOrCancellation(down.id)
+                    if (longPress != null) {
+                        longPress.consume()
+                        latestOpenSettings?.invoke()
+                        do {
+                            val event = awaitPointerEvent()
+                            event.changes.forEach { it.consume() }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
+            } else Modifier,
+        ),
         contentAlignment = Alignment.Center,
     ) {
         when (lyricsState) {
@@ -3619,14 +3625,67 @@ internal fun LyricsPanel(
             }
 
             is LyricsUiState.Ready -> {
-                if (lyricsState.lyrics.isSynchronized) {
+                if (!karaokeMode && lyricsState.lyrics.isSynchronized &&
+                    settings.lyricWordAnimationStyle == LyricWordAnimationStyle.GEARS
+                ) {
+                    GearLyrics(
+                        lyrics = lyricsState.lyrics,
+                        positionMs = positionMs,
+                        positionDiscontinuity = positionDiscontinuity,
+                        settings = settings,
+                        animate = animate && uiActive,
+                        onPlayFrom = guardedOnPlayFrom,
+                        lyricInteractionEnabled = lyricInteractionEnabled,
+                    )
+                } else if (!karaokeMode && lyricsState.lyrics.isSynchronized &&
+                    settings.lyricWordAnimationStyle == LyricWordAnimationStyle.COLLAGE
+                ) {
+                    CollageLyrics(lyricsState.lyrics, positionMs, positionDiscontinuity, settings, animate && uiActive)
+                } else if (!karaokeMode && lyricsState.lyrics.isSynchronized &&
+                    settings.lyricWordAnimationStyle == LyricWordAnimationStyle.DEPTH
+                ) {
+                    DepthLyrics(lyricsState.lyrics, positionMs, positionDiscontinuity, settings, animate && uiActive)
+                } else if (!karaokeMode && lyricsState.lyrics.isSynchronized &&
+                    settings.lyricWordAnimationStyle == LyricWordAnimationStyle.IMMERSIVE
+                ) {
+                    ImmersiveLyrics(
+                        lyrics = lyricsState.lyrics,
+                        positionMs = positionMs,
+                        positionDiscontinuity = positionDiscontinuity,
+                        settings = settings,
+                        animate = animate && uiActive,
+                        onPlayFrom = guardedOnPlayFrom,
+                        lyricInteractionEnabled = lyricInteractionEnabled,
+                    )
+                } else if (!karaokeMode && lyricsState.lyrics.isSynchronized &&
+                    settings.lyricWordAnimationStyle == LyricWordAnimationStyle.GRAVITY
+                ) {
+                    GravityLyrics(
+                        lyrics = lyricsState.lyrics,
+                        positionMs = positionMs,
+                        positionDiscontinuity = positionDiscontinuity,
+                        settings = settings,
+                        animate = animate && uiActive,
+                    )
+                } else if (!karaokeMode && settings.lyricWordAnimationStyle == LyricWordAnimationStyle.RETRO) {
+                    RetroLyrics(
+                        lyrics = lyricsState.lyrics,
+                        positionMs = positionMs,
+                        positionDiscontinuity = positionDiscontinuity,
+                        settings = settings,
+                        animate = animate && uiActive,
+                        onPlayFrom = guardedOnPlayFrom,
+                        lyricInteractionEnabled = lyricInteractionEnabled,
+                    )
+                } else if (lyricsState.lyrics.isSynchronized) {
                     SyncedLyrics(
                         lyrics = lyricsState.lyrics,
                         positionMs = positionMs,
                         settings = settings,
-                        animate = animate,
-                        onPlayFrom = onPlayFrom,
+                        animate = animate && uiActive,
+                        onPlayFrom = guardedOnPlayFrom,
                         karaokeMode = karaokeMode,
+                        lyricInteractionEnabled = lyricInteractionEnabled,
                     )
                 } else {
                     PlainLyrics(
@@ -3654,17 +3713,26 @@ private fun Modifier.lyricFollowHeight(scale: () -> Float): Modifier = layout { 
 }
 
 @Composable
-private fun SyncedLyrics(
+internal fun SyncedLyrics(
     lyrics: Lyrics,
     positionMs: Long,
     settings: AppSettings,
     animate: Boolean,
     onPlayFrom: (Long) -> Unit,
     karaokeMode: Boolean,
+    lyricInteractionEnabled: Boolean = true,
 ) {
     val listState = rememberLazyListState()
+    val uiActive = LocalPlaybackUiActive.current
+    var alignImmediately by remember(lyrics) { mutableStateOf(true) }
     var previewIndex by remember(lyrics) { mutableStateOf<Int?>(null) }
     var draggingLyrics by remember(lyrics) { mutableStateOf(false) }
+    LaunchedEffect(uiActive, lyricInteractionEnabled) {
+        if (!uiActive || !lyricInteractionEnabled) {
+            draggingLyrics = false
+            previewIndex = null
+        }
+    }
     val activeIndex = remember(lyrics, positionMs) {
         LrcParser.findActiveLine(lyrics.lines, positionMs)
     }
@@ -3703,7 +3771,11 @@ private fun SyncedLyrics(
         val overlayWidthPx = with(density) { maxWidth.toPx() }
         val overlayHeightPx = with(density) { maxHeight.toPx() }
 
-        LaunchedEffect(activeIndex, centerStartEnd, contentPadding, lyrics, draggingLyrics) {
+        LaunchedEffect(activeIndex, centerStartEnd, contentPadding, lyrics, draggingLyrics, uiActive) {
+            if (!uiActive) {
+                alignImmediately = true
+                return@LaunchedEffect
+            }
             if (draggingLyrics) return@LaunchedEffect
             if (activeIndex < 0) return@LaunchedEffect
             // 等新一轮布局应用 contentPadding 后再定位，避免切到居中模式时读到旧位置。
@@ -3720,6 +3792,16 @@ private fun SyncedLyrics(
                 120
             }
             val contentPaddingPx = with(density) { contentPadding.roundToPx() }
+            // 解锁后直接定位最新句，不补播熄屏期间跨过的歌词滚动。
+            if (alignImmediately) {
+                listState.scrollToItem(activeIndex, contentPaddingPx - lyricTargetTop(fallbackItemHeight))
+                withFrameNanos { }
+                listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeIndex }?.let { item ->
+                    listState.scrollToItem(activeIndex, contentPaddingPx - lyricTargetTop(item.size))
+                }
+                alignImmediately = false
+                return@LaunchedEffect
+            }
             // 逐行推进时目标行基本都在视口里：直接按差值做一次平滑滚动。
             // 只有跳播 / 点选到很远的一行时才退回 LazyColumn 自带的滚动动画。
             var pass = 0
@@ -3849,7 +3931,7 @@ private fun SyncedLyrics(
             val modifier = Modifier
                 .fillMaxWidth()
                 .zIndex(if (preview) 2f else if (active) 1f else 0f)
-                .clickable(role = Role.Button) {
+                .clickable(enabled = lyricInteractionEnabled, role = Role.Button) {
                     previewIndex = null
                     onPlayFrom(line.timeMs)
                 }
@@ -3930,7 +4012,8 @@ private fun SyncedLyrics(
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(3f)
-                .pointerInput(lyrics) {
+                .pointerInput(lyrics, lyricInteractionEnabled) {
+                    if (!lyricInteractionEnabled) return@pointerInput
                     detectTapGestures { offset ->
                         lyricIndexAt(offset.y)?.let { index ->
                             lyrics.lines.getOrNull(index)?.let { line ->
@@ -3939,7 +4022,8 @@ private fun SyncedLyrics(
                         }
                     }
                 }
-                .pointerInput(lyrics) {
+                .pointerInput(lyrics, lyricInteractionEnabled) {
+                    if (!lyricInteractionEnabled) return@pointerInput
                     detectVerticalDragGestures(
                         onDragStart = {
                             draggingLyrics = true
@@ -4061,19 +4145,17 @@ private fun KaraokeLyricText(
     val activeSegmentDurationMs = (activeSegmentEndMs - (activeSegment?.timeMs ?: 0L))
         .coerceAtLeast(1L)
     val isLastSegment = activeSegmentIndex >= line.segments.lastIndex
-    val idleRoll = remember(line.timeMs) { Animatable(0f) }
-    LaunchedEffect(activeSegmentIndex, isLastSegment) {
-        idleRoll.snapTo(0f)
-        if (!isLastSegment) return@LaunchedEffect
+    var idleRoll by remember(line.timeMs) { mutableFloatStateOf(0f) }
+    LaunchedEffect(activeSegmentIndex, isLastSegment, animate, wordAnimationStyle) {
+        idleRoll = 0f
+        if (!animate || !isLastSegment || wordAnimationStyle != LyricWordAnimationStyle.STAR) return@LaunchedEffect
+        var previousFrame = 0L
         while (true) {
-            idleRoll.animateTo(
-                targetValue = STAR_ROLL_DEGREES,
-                animationSpec = tween(
-                    durationMillis = STAR_IDLE_ROLL_PERIOD_MS,
-                    easing = LinearEasing,
-                ),
-            )
-            idleRoll.snapTo(0f)
+            val frame = withFrameNanos { it }
+            if (previousFrame != 0L) {
+                idleRoll = advancePlaybackRotation(idleRoll, frame - previousFrame, STAR_IDLE_ROLL_PERIOD_MS.toFloat())
+            }
+            previousFrame = frame
         }
     }
     val nextSegmentIndex = (activeSegmentIndex + 1)
@@ -4251,7 +4333,7 @@ private fun KaraokeLyricText(
                             alpha = STAR_ICON_MIN_ALPHA
                             translationX = 0f
                             translationY = 0f
-                            rotationZ = idleRoll.value
+                            rotationZ = idleRoll
                         } else {
                             val progress = (
                                 (animatedPositionMs.value - activeSegment.timeMs.toFloat()) /
@@ -5074,11 +5156,14 @@ private fun SecondaryControls(
 /** 横屏歌词模式：左侧封面（双击退出），右侧滚动歌词；进入时封面滑入、歌词随后淡入。 */
 @Composable
 private fun LandscapeLyricsPlayer(
+    onOpenSettings: () -> Unit,
+    lyricInteractionEnabled: Boolean,
     spectrumState: SpectrumState,
     artwork: Bitmap?,
     isPlaying: Boolean,
     lyricsState: LyricsUiState,
     positionMs: Long,
+    positionDiscontinuity: Long,
     settings: AppSettings,
     blurredCover: Bitmap,
     backgroundMotion: Float,
@@ -5194,9 +5279,12 @@ private fun LandscapeLyricsPlayer(
             LyricsPanel(
                 lyricsState = lyricsState,
                 positionMs = positionMs,
+                positionDiscontinuity = positionDiscontinuity,
                 settings = settings,
                 animate = true,
                 onPlayFrom = onPlayFrom,
+                onOpenSettings = onOpenSettings,
+                lyricInteractionEnabled = lyricInteractionEnabled,
                 modifier = Modifier
                     .weight(0.58f)
                     .fillMaxHeight()

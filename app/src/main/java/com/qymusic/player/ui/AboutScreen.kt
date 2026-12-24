@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,6 +43,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qymusic.player.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val GITHUB_URL = "https://github.com/baiqinglun/qymusic"
 
@@ -94,7 +97,7 @@ internal fun AboutSettingsContent(
         }
         if (versionHistoryExpanded) {
             item {
-                VersionHistoryBody()
+                VersionHistoryBody(versionName = versionName)
             }
         }
         stickyHeader(key = "open-source-licenses") {
@@ -106,7 +109,7 @@ internal fun AboutSettingsContent(
             ) {
                 AboutSectionHeader(
                     title = stringResource(R.string.about_open_source_licenses),
-                    subtitle = stringResource(R.string.about_apache_license),
+                    subtitle = stringResource(R.string.about_licenses_subtitle),
                     expanded = licensesExpanded,
                     onToggle = { licensesExpanded = !licensesExpanded },
                 )
@@ -222,13 +225,13 @@ private fun AboutSectionHeader(
 }
 
 @Composable
-private fun VersionHistoryBody() {
+private fun VersionHistoryBody(versionName: String) {
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surface,
     ) {
         Text(
-            text = VERSION_HISTORY_0_1_1,
+            text = stringResource(R.string.about_release_notes, versionName),
             modifier = Modifier.padding(16.dp),
             style = MaterialTheme.typography.bodyMedium.copy(
                 lineHeight = 21.sp,
@@ -240,6 +243,15 @@ private fun VersionHistoryBody() {
 
 @Composable
 private fun LicenseBody() {
+    val context = LocalContext.current
+    val fontLicenses by produceState(initialValue = "", context) {
+        value = withContext(Dispatchers.IO) {
+            listOf("OFL.txt", "LICENSES/ark-pixel/OFL.txt", "LICENSES/cubic-11/OFL.txt", "LICENSES/galmuri/LICENSE.txt")
+                .joinToString("\n\n") { name ->
+                    context.assets.open("font-licenses/fusion-pixel/$name").bufferedReader().use { it.readText() }
+                }
+        }
+    }
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -259,34 +271,22 @@ private fun LicenseBody() {
                 ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(modifier = Modifier.height(20.dp))
+            Text(text = stringResource(R.string.about_font_license), fontWeight = FontWeight.SemiBold)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.about_font_license_summary),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = fontLicenses,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 18.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
-
-private val VERSION_HISTORY_0_1_1 = """
-v0.1.1
-
-新增
-- 播放页新增歌词设置和背景设置，并与设置页保持同步。
-- 新增当前歌词居中、逐字歌词效果、每首歌独立歌词偏移和歌词拖动定位。
-- 歌词偏移支持正负 3 秒范围和 0.1 秒步进调节。
-- 播放设置新增暂停/播放渐入渐出，默认开启。
-- 加入歌单弹窗改为勾选列表，可加入或移出多个歌单。
-- 新增启动扫描方式、播放位置记忆和打开应用自动播放选项。
-- 新增歌曲列表首次显示时的逐条推出动画。
-- 新增关于页面，包含版本号、GitHub 链接、版本更新内容和开源许可证。
-
-优化
-- 重新整理设置分类，完善歌词、播放、音效和关于页面结构。
-- 优化启动流程和加载状态，歌曲数据准备好后再执行列表动画。
-- 优化播放页设置入口和底部弹窗交互。
-
-修复
-- 修复循环声道到达最左端或最右端时单侧声音过闷的问题。
-
-其他
-- 数据库新增歌词偏移存储，并增加相关单元测试。
-""".trimIndent()
 
 private val APACHE_LICENSE_2_0 = """
 Apache License

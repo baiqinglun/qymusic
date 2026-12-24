@@ -6,6 +6,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.datasource.cache.ContentMetadata
 import java.io.File
 
 /** 在线音频缓存的进程级单例与操作入口：同一目录全应用只允许一个 SimpleCache 实例。 */
@@ -34,15 +35,32 @@ object PlaybackCache {
 
     /**
      * 某个缓存 key 已写入的字节数。
-     * contentLength 未知时传默认的 C.LENGTH_UNSET，API 会统计到第一个空洞为止。
+     * 总长度未知时直接累加已提交分片，包含拖动播放后不连续的缓存。
      */
     fun cachedBytes(
         context: Context,
         key: String,
         contentLength: Long = -1L,
     ): Long = runCatching {
-        get(context).getCachedBytes(key, 0, contentLength)
+        val simpleCache = get(context)
+        if (contentLength > 0L) {
+            simpleCache.getCachedBytes(key, 0, contentLength)
+        } else {
+            simpleCache.getCachedSpans(key).sumOf { it.length }
+        }
     }.getOrDefault(0L)
+
+    /** 总长度必须已知且覆盖整个文件，才能直接保存到本地。 */
+    fun completeLength(context: Context, key: String): Long? = runCatching {
+        val simpleCache = get(context)
+        val total = ContentMetadata.getContentLength(simpleCache.getContentMetadata(key))
+            .takeIf { it > 0L }
+            ?: OnlinePlaybackRegistry.find(key)?.contentLengthBytes
+            ?: return@runCatching null
+        total.takeIf {
+            isCacheComplete(total, simpleCache.getCachedSpans(key).map { it.position to it.length })
+        }
+    }.getOrNull()
 
     /** 缓存目录当前总占用，用于缓存页汇总；比把各条 DB 记录相加更准。 */
     fun cacheSpace(context: Context): Long = runCatching {
@@ -63,4 +81,17 @@ object PlaybackCache {
             simpleCache.keys.forEach { key -> simpleCache.removeResource(key) }
         }
     }
+}
+
+/** 只按字节数相加无法识别中间的空洞，必须核对从文件开头到结尾的连续覆盖。 */
+internal fun isCacheComplete(totalBytes: Long, ranges: List<Pair<Long, Long>>): Boolean {
+    if (totalBytes <= 0L) return false
+    var covered = 0L
+    for ((position, length) in ranges.sortedBy { it.first }) {
+        if (position < 0L || length <= 0L || position > covered) return false
+        val end = if (length > Long.MAX_VALUE - position) Long.MAX_VALUE else position + length
+        covered = maxOf(covered, end)
+        if (covered >= totalBytes) return true
+    }
+    return false
 }

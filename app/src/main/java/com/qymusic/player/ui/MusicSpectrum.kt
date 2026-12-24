@@ -5,8 +5,6 @@ import android.graphics.Bitmap
 import android.content.pm.PackageManager
 import android.content.SharedPreferences
 import android.media.audiofx.Visualizer
-import android.os.Handler
-import android.os.Looper
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,6 +29,8 @@ import androidx.core.content.ContextCompat
 import com.qymusic.player.R
 import com.qymusic.player.data.CoverStyle
 import com.qymusic.player.playback.PlaybackAudioSession
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.math.*
 
 internal enum class SpectrumTarget { COVER, PROGRESS }
@@ -63,6 +63,7 @@ internal class SpectrumState(private val prefs: SharedPreferences) {
     var coverBaseLengthDp by mutableFloatStateOf(prefs.getFloat("cover_base_length", DEFAULT_COVER_BASE_LENGTH_DP).coerceIn(MIN_COVER_BASE_LENGTH_DP, MAX_COVER_BASE_LENGTH_DP))
         private set
     var bands by mutableStateOf(FloatArray(48))
+    var capturing by mutableStateOf(false)
     fun setEnabled(target: SpectrumTarget, value: Boolean) {
         when (target) {
             SpectrumTarget.COVER -> { enabled = value; prefs.edit().putBoolean("ring_enabled", value).apply() }
@@ -98,14 +99,15 @@ internal class SpectrumState(private val prefs: SharedPreferences) {
     }
 }
 
-/** 仅在启用且播放时采集当前播放会话，退出页面或停止播放即释放。 */
+/** 熄屏、锁屏、退后台或暂停时释放采集；回调只保留最新一帧，避免主线程堆积。 */
 @Composable
 internal fun rememberSpectrumState(playing: Boolean): Pair<SpectrumState, (SpectrumTarget, Boolean) -> Unit> {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("music_spectrum", 0) }
     val state = remember { SpectrumState(prefs) }
     var permission by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) }
-    val handler = remember { Handler(Looper.getMainLooper()) }
+    val uiActive = LocalPlaybackUiActive.current
+    val capturedBands = remember { MutableStateFlow(FloatArray(48)) }
     val session by PlaybackAudioSession.id.collectAsState()
     var pendingTarget by remember { mutableStateOf<SpectrumTarget?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -114,18 +116,23 @@ internal fun rememberSpectrumState(playing: Boolean): Pair<SpectrumState, (Spect
         pendingTarget = null
         if (!granted) Toast.makeText(context, R.string.spectrum_permission_needed, Toast.LENGTH_LONG).show()
     }
-    DisposableEffect(session, playing, state.enabled || state.progressEnabled, permission) {
+    LaunchedEffect(uiActive) {
+        if (uiActive) capturedBands.collect { state.bands = it }
+    }
+    DisposableEffect(session, playing, state.enabled || state.progressEnabled, permission, uiActive) {
         var probe: Visualizer? = null
-        var active = true
+        val active = AtomicBoolean(true)
         state.bands = FloatArray(48)
-        if ((state.enabled || state.progressEnabled) && permission && playing && session > 0) {
+        capturedBands.value = FloatArray(48)
+        state.capturing = false
+        if (uiActive && (state.enabled || state.progressEnabled) && permission && playing && session > 0) {
             try {
                 probe = Visualizer(session)
                 probe.captureSize = Visualizer.getCaptureSizeRange()[1].coerceAtMost(1024)
                 val status = probe.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
                     override fun onWaveFormDataCapture(v: Visualizer?, data: ByteArray?, rate: Int) = Unit
                     override fun onFftDataCapture(v: Visualizer?, data: ByteArray?, rate: Int) {
-                        if (data == null) return
+                        if (!active.get() || data == null || data.size < 4) return
                         val values = FloatArray(48) { i ->
                             val last = data.size / 2 - 1
                             val start = last.toDouble().pow(i / 48.0).toInt().coerceAtLeast(1)
@@ -138,18 +145,24 @@ internal fun rememberSpectrumState(playing: Boolean): Pair<SpectrumState, (Spect
                             }
                             (ln(1f + peak) / ln(129f)).coerceIn(0f, 1f)
                         }
-                        handler.post { if (active) state.bands = values }
+                        if (active.get()) capturedBands.value = values
                     }
                 }, Visualizer.getMaxCaptureRate().coerceAtMost(20000), false, true)
                 check(status == Visualizer.SUCCESS)
                 probe.enabled = true
+                state.capturing = true
             } catch (_: Exception) {
-                probe?.release()
+                runCatching { probe?.release() }
                 probe = null
                 Toast.makeText(context, R.string.spectrum_unavailable, Toast.LENGTH_SHORT).show()
             }
         }
-        onDispose { active = false; probe?.release() }
+        onDispose {
+            active.set(false)
+            state.capturing = false
+            runCatching { probe?.enabled = false }
+            runCatching { probe?.release() }
+        }
     }
     val toggle: (SpectrumTarget, Boolean) -> Unit = { target, enabled ->
         if (!enabled) {
@@ -249,7 +262,12 @@ internal fun CoverSpectrum(state: SpectrumState, size: Dp, artwork: Bitmap?, bac
     val colors = remember(artwork, background) { spectrumColors(artwork, background) }
     var smoothedBands by remember { mutableStateOf(FloatArray(state.bands.size)) }
     val latestBands by rememberUpdatedState(state.bands)
-    LaunchedEffect(Unit) {
+    val uiActive = LocalPlaybackUiActive.current
+    LaunchedEffect(uiActive, state.capturing) {
+        if (!uiActive || !state.capturing) {
+            smoothedBands = FloatArray(state.bands.size)
+            return@LaunchedEffect
+        }
         var lastNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->

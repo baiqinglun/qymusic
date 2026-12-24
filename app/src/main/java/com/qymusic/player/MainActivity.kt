@@ -4,11 +4,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.qymusic.player.ui.MusicViewModel
 import com.qymusic.player.ui.QYMusicApp
+import com.qymusic.player.ui.PlaybackUiLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.qymusic.player.ui.theme.QYMusicTheme
 
@@ -19,12 +20,14 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val viewModel: MusicViewModel = viewModel()
-            val settings by viewModel.settings.collectAsState()
+            val settings by viewModel.settings.collectAsStateWithLifecycle()
             QYMusicTheme(
                 themeMode = settings.themeMode,
                 themeColor = settings.themeColor,
             ) {
-                QYMusicApp(viewModel = viewModel)
+                PlaybackUiLifecycle(viewModel) {
+                    QYMusicApp(viewModel = viewModel)
+                }
             }
         }
     }

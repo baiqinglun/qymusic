@@ -36,6 +36,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,10 +58,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.qymusic.player.R
-import com.qymusic.player.data.LxMusicSong
-import com.qymusic.player.data.MusicDownloadRepository
 import com.qymusic.player.data.PreviewCacheEntry
-import com.qymusic.player.playback.PlaybackCache
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 /** 试听缓存页：列出试听过的歌曲缓存，支持单条删除 / 下载、多选批量操作与一键清空。 */
 @Composable
@@ -70,13 +71,27 @@ fun CacheScreen(
     onOpenDrawer: () -> Unit,
 ) {
     val items by viewModel.previewCacheItems.collectAsState()
-    // 试听记录在播放时才写入注册表，进入页面时重新统计一次
-    LaunchedEffect(Unit) {
-        viewModel.refreshPreviewCacheItems()
+    val downloadState by downloadViewModel.state.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val uiActive = LocalPlaybackUiActive.current
+    // 页面可见时持续统计，缓存写入、下载后清理都能及时反映到列表。
+    LaunchedEffect(uiActive) {
+        if (!uiActive) return@LaunchedEffect
+        downloadViewModel.ensureSourceLoaded()
+        while (isActive) {
+            viewModel.refreshPreviewCacheItems().join()
+            delay(1_000L)
+        }
+    }
+    LaunchedEffect(downloadState.notice) {
+        val notice = downloadState.notice ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(notice)
+        downloadViewModel.dismissNotice()
     }
     val selectedUrls = remember { mutableStateMapOf<String, Boolean>() }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var downloadEntries by remember { mutableStateOf<List<PreviewCacheEntry>>(emptyList()) }
 
     val selectedCount = selectedUrls.count { it.value }
     val totalBytes = items.sumOf { it.cachedBytes }
@@ -85,24 +100,12 @@ fun CacheScreen(
         .sumOf { it.cachedBytes }
 
     val downloadEntry: (PreviewCacheEntry) -> Unit = { entry ->
-        downloadViewModel.download(
-            song = LxMusicSong(
-                id = entry.songId,
-                sourceKey = entry.sourceKey,
-                sourceName = "试听缓存",
-                title = entry.title,
-                artist = entry.artist,
-                album = entry.album,
-                durationMs = entry.durationMs,
-                coverUrl = null,
-                rawJson = "{}",
-            ),
-            destinationTreeUri = destinationTreeUri,
-        )
+        downloadEntries = listOf(entry)
     }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             Row(
                 modifier = Modifier
@@ -155,9 +158,8 @@ fun CacheScreen(
                     ) {
                         Button(
                             onClick = {
-                                items.filter { selectedUrls[it.entry.url] == true }
-                                    .forEach { downloadEntry(it.entry) }
-                                selectedUrls.clear()
+                                downloadEntries = items.filter { selectedUrls[it.entry.url] == true }
+                                    .map { it.entry }
                             },
                             modifier = Modifier.weight(1f),
                         ) {
@@ -241,7 +243,6 @@ fun CacheScreen(
                         Text(
                             text = listOf(
                                 entry.artist,
-                                formatCacheBytes(item.cachedBytes),
                             ).filter { it.isNotBlank() }.joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -274,6 +275,25 @@ fun CacheScreen(
                 }
             }
         }
+    }
+
+    downloadEntries.firstOrNull()?.let { entry ->
+        val song = remember(entry) { entry.toSong() }
+        val cached = items.filter { it.entry.sourceKey == entry.sourceKey && it.entry.songId == entry.songId }
+            .map { it.entry.quality }
+        DownloadQualityDialog(
+            song = song,
+            qualities = downloadViewModel.qualitiesForSong(song, cached),
+            sizes = downloadState.qualitySizes,
+            cachedQualities = downloadState.cachedQualities,
+            onQuerySizes = { downloadViewModel.queryQualitySizes(song, it) },
+            onSelect = { quality ->
+                downloadViewModel.download(song, destinationTreeUri, quality)
+                selectedUrls.remove(entry.url)
+                downloadEntries = downloadEntries.drop(1)
+            },
+            onDismiss = { downloadEntries = emptyList() },
+        )
     }
 
     if (showClearConfirm) {

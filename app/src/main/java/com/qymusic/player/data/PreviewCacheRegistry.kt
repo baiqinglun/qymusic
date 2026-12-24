@@ -19,14 +19,32 @@ data class PreviewCacheEntry(
      * 这样升级后旧缓存仍能统计；新播放一律写 songId|音质。
      */
     val cacheKey: String = url,
-)
+    val rawJson: String = "{}",
+    val coverUrl: String? = null,
+) {
+    val quality: String
+        get() = cacheKey.takeIf { it.startsWith("online:$sourceKey:$songId|") }
+            ?.substringAfterLast('|').orEmpty()
+
+    fun toSong(): LxMusicSong = LxMusicSong(
+        id = songId,
+        sourceKey = sourceKey,
+        sourceName = sourceKey,
+        title = title,
+        artist = artist,
+        album = album,
+        durationMs = durationMs,
+        coverUrl = coverUrl,
+        rawJson = rawJson,
+    )
+}
 
 /** 试听缓存注册表：记录流地址与歌曲信息，持久化在 SharedPreferences。 */
 class PreviewCacheRegistry(context: Context) {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("preview_cache_registry", Context.MODE_PRIVATE)
 
-    fun record(song: LxMusicSong, url: String, cacheKey: String) {
+    fun record(song: LxMusicSong, url: String, cacheKey: String) = synchronized(lock) {
         val list = entries().toMutableList()
         list.removeAll { it.url == url || it.cacheKey == cacheKey }
         list.add(
@@ -41,6 +59,8 @@ class PreviewCacheRegistry(context: Context) {
                 durationMs = song.durationMs,
                 addedAtMs = System.currentTimeMillis(),
                 cacheKey = cacheKey.ifBlank { url },
+                rawJson = song.rawJson,
+                coverUrl = song.coverUrl,
             ),
         )
         save(list)
@@ -62,15 +82,21 @@ class PreviewCacheRegistry(context: Context) {
                 durationMs = entry.optLong("durationMs"),
                 addedAtMs = entry.optLong("addedAtMs"),
                 cacheKey = entry.optString("cacheKey").ifBlank { url },
+                rawJson = entry.optString("rawJson").ifBlank { "{}" },
+                coverUrl = entry.optString("coverUrl").takeIf { it.isNotBlank() && it != "null" },
             )
         }
     }.getOrDefault(emptyList())
 
-    fun remove(url: String) {
+    fun remove(url: String) = synchronized(lock) {
         save(entries().filterNot { it.url == url })
     }
 
-    fun clear() {
+    fun removeSong(sourceKey: String, songId: String) = synchronized(lock) {
+        save(entries().filterNot { it.sourceKey == sourceKey && it.songId == songId })
+    }
+
+    fun clear() = synchronized(lock) {
         prefs.edit().remove(KEY_ENTRIES).apply()
     }
 
@@ -87,7 +113,9 @@ class PreviewCacheRegistry(context: Context) {
                     .put("album", entry.album)
                     .put("durationMs", entry.durationMs)
                     .put("addedAtMs", entry.addedAtMs)
-                    .put("cacheKey", entry.cacheKey),
+                    .put("cacheKey", entry.cacheKey)
+                    .put("rawJson", entry.rawJson)
+                    .put("coverUrl", entry.coverUrl),
             )
         }
         prefs.edit().putString(KEY_ENTRIES, array.toString()).apply()
@@ -95,5 +123,6 @@ class PreviewCacheRegistry(context: Context) {
 
     private companion object {
         const val KEY_ENTRIES = "entries"
+        val lock = Any()
     }
 }

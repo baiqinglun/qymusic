@@ -33,8 +33,8 @@ android {
         applicationId = "com.qymusic.myapplication"
         minSdk = 24
         targetSdk = 37
-        versionCode = 46
-        versionName = "1.6.5"
+        versionCode = 64
+        versionName = "1.7.16"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -86,6 +86,36 @@ android {
     }
 }
 
+// 关于页更新说明必须与安装包版本一致，防止升版后仍展示旧版内容。
+val releaseNotesFile = layout.projectDirectory.file("src/main/res/values/release_notes.xml")
+val releaseVersionName = android.defaultConfig.versionName.orEmpty()
+val verifyReleaseNotes by tasks.registering {
+    val notesFile = releaseNotesFile.asFile
+    val expectedVersionName = releaseVersionName
+    inputs.file(notesFile)
+    inputs.property("versionName", expectedVersionName)
+    doLast {
+        val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+        }
+        val strings = factory.newDocumentBuilder().parse(notesFile)
+            .getElementsByTagName("string")
+        val values = (0 until strings.length).associate { index ->
+            val element = strings.item(index) as org.w3c.dom.Element
+            element.getAttribute("name") to element.textContent.trim()
+        }
+        check(values["about_release_notes_version"] == expectedVersionName) {
+            "关于页更新说明版本与 versionName ($expectedVersionName) 不一致，请更新 release_notes.xml"
+        }
+        check(!values["about_release_notes"].isNullOrBlank()) {
+            "关于页更新说明不能为空，请更新 release_notes.xml"
+        }
+    }
+}
+tasks.named("preBuild") {
+    dependsOn(verifyReleaseNotes)
+}
+
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
@@ -100,6 +130,7 @@ dependencies {
     implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.session)

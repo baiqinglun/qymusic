@@ -8,6 +8,12 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSourceInputStream
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.CacheDataSource
+import com.qymusic.player.playback.OnlinePlaybackRegistry
+import com.qymusic.player.playback.PlaybackCache
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.InputStream
@@ -50,8 +56,82 @@ fun musicSourceAbbreviation(sourceKey: String): String = when (sourceKey) {
     else -> sourceKey
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
 class MusicDownloadRepository(context: Context) {
     private val appContext = context.applicationContext
+
+    /** 返回可直接保存的完整缓存，部分缓存仍走正常下载。 */
+    suspend fun cachedQualities(song: LxMusicSong): Map<String, Long> = withContext(Dispatchers.IO) {
+        val prefix = OnlinePlaybackRegistry.cacheKey(song.sourceKey, song.id, "")
+        PlaybackCache.keys(appContext).mapNotNull { key ->
+            if (!key.startsWith(prefix)) return@mapNotNull null
+            val quality = key.removePrefix(prefix).takeIf(String::isNotBlank) ?: return@mapNotNull null
+            PlaybackCache.completeLength(appContext, key)?.let { quality to it }
+        }.toMap()
+    }
+
+    /** 仅使用磁盘缓存，不配置网络上游；分片被淘汰时返回空值，让调用方重新解析下载。 */
+    suspend fun downloadCached(
+        song: LxMusicSong,
+        quality: String,
+        namingFormat: DownloadNamingFormat,
+        onProgress: (Long, Long) -> Unit,
+    ): PendingAudioDownload? = withContext(Dispatchers.IO) {
+        val key = OnlinePlaybackRegistry.cacheKey(song.sourceKey, song.id, quality)
+        val total = PlaybackCache.completeLength(appContext, key) ?: return@withContext null
+        val entry = PreviewCacheRegistry(appContext).entries().firstOrNull { it.cacheKey == key }
+        val url = entry?.url ?: OnlinePlaybackRegistry.find(key)?.url ?: "https://cache.invalid/audio"
+        val source = CacheDataSource.Factory().setCache(PlaybackCache.get(appContext))
+            .setUpstreamDataSourceFactory(null).createDataSource()
+        val spec = DataSpec.Builder().setUri(url).setKey(key).setLength(total).build()
+        val directory = File(appContext.cacheDir, TEMP_FOLDER_NAME).apply { mkdirs() }
+        var tempFile: File? = null
+        try {
+            BufferedInputStream(DataSourceInputStream(source, spec), DOWNLOAD_BUFFER_SIZE).use { input ->
+                validateDownloadContent(input, url, "application/octet-stream")
+                input.mark(16)
+                val probe = ByteArray(12)
+                val count = input.read(probe)
+                input.reset()
+                val magic = String(probe, 0, maxOf(count, 0), Charsets.ISO_8859_1)
+                val extension = when {
+                    magic.startsWith("fLaC") -> "flac"
+                    magic.startsWith("OggS") -> "ogg"
+                    magic.startsWith("RIFF") -> "wav"
+                    magic.startsWith("MAC ") -> "ape"
+                    count >= 2 && probe[0] == 0xFF.toByte() && (probe[1].toInt() and 0xF6) == 0xF0 -> "aac"
+                    magic.startsWith("ID3") || (count >= 2 && probe[0] == 0xFF.toByte()) -> "mp3"
+                    count >= 8 && magic.substring(4, 8) == "ftyp" -> "m4a"
+                    else -> resolveExtension(url, null, if (quality.startsWith("flac")) "audio/flac" else null)
+                }
+                val file = File.createTempFile("cached_", ".$extension", directory)
+                tempFile = file
+                file.outputStream().buffered(DOWNLOAD_BUFFER_SIZE).use { output ->
+                    copyWithProgress(input, output, total, onProgress)
+                }
+                check(file.length() == total) { "缓存文件不完整，请重新下载" }
+                PendingAudioDownload(file, extension, buildFileName(song, namingFormat))
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            tempFile?.delete()
+            throw cancelled
+        } catch (error: Exception) {
+            tempFile?.delete()
+            Log.w(LOG_TAG, "缓存读取失败，转为正常下载: ${error.message}")
+            null
+        }
+    }
+
+    /** 本地文件提交成功后，清除该曲目的全部试听音质及注册记录。 */
+    suspend fun removeDownloadedCache(song: LxMusicSong) = withContext(Dispatchers.IO) {
+        val registry = PreviewCacheRegistry(appContext)
+        val prefix = OnlinePlaybackRegistry.cacheKey(song.sourceKey, song.id, "")
+        val keys = PlaybackCache.keys(appContext).filter { it.startsWith(prefix) } +
+            registry.entries().filter { it.sourceKey == song.sourceKey && it.songId == song.id }
+                .map { it.cacheKey }
+        keys.distinct().forEach { PlaybackCache.remove(appContext, it) }
+        registry.removeSong(song.sourceKey, song.id)
+    }
 
     fun fetchText(
         url: String,
@@ -114,6 +194,7 @@ class MusicDownloadRepository(context: Context) {
                     )
                 }
             }
+            check(totalBytes <= 0L || file.length() == totalBytes) { "下载文件不完整，请重试" }
             PendingAudioDownload(
                 tempFile = file,
                 extension = extension,

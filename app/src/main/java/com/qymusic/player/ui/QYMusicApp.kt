@@ -116,6 +116,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.qymusic.player.R
 import com.qymusic.player.data.AppUpdater
 import com.qymusic.player.data.KaraokeEditProject
@@ -148,8 +149,8 @@ fun QYMusicApp(
     val folders by viewModel.folders.collectAsState()
     val tracks by viewModel.tracks.collectAsState()
     val scanState by viewModel.scanState.collectAsState()
-    val playerState by viewModel.playerState.collectAsState()
-    val lyricsState by viewModel.lyricsState.collectAsState()
+    val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
     val trackLyricsAvailability by viewModel.trackLyricsAvailability.collectAsState()
     val lyricOffsetMs by viewModel.lyricOffsetMs.collectAsState()
     val artwork by viewModel.artwork.collectAsState()
@@ -252,7 +253,7 @@ fun QYMusicApp(
         }
     }
 
-    // 播放页可见时才轮询缓存进度；离开页面立刻停，避免后台读 SimpleCache。
+    // 页面开关和真正的前台状态由 ViewModel 合并，熄屏时停止缓存进度轮询。
     LaunchedEffect(nowPlayingOpen) {
         viewModel.setCacheProgressVisible(nowPlayingOpen)
     }
