@@ -190,6 +190,7 @@ fun MiniPlayer(
     onNext: () -> Unit,
     phase: PlaybackPhase = PlaybackPhase.IDLE,
     bufferedPercent: Int? = null,
+    s3DownloadPercent: Int? = null,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -247,6 +248,10 @@ fun MiniPlayer(
                         buffering -> bufferedPercent?.let {
                             stringResource(R.string.playback_buffered_percent, it)
                         } ?: stringResource(R.string.playback_buffering)
+                        s3DownloadPercent != null -> stringResource(
+                            R.string.s3_track_downloading_percent,
+                            s3DownloadPercent,
+                        )
                         else -> track.artist.ifBlank {
                             stringResource(R.string.unknown_artist)
                         }
@@ -254,7 +259,7 @@ fun MiniPlayer(
                     Text(
                         text = statusText,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (resolving || buffering) {
+                        color = if (resolving || buffering || s3DownloadPercent != null) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant

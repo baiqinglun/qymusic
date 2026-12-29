@@ -61,6 +61,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Album
@@ -183,6 +184,9 @@ fun QYMusicApp(
     val playlists by viewModel.playlists.collectAsState()
     val playlistCovers by viewModel.playlistCovers.collectAsState()
     val clipPlayback by viewModel.clipPlayback.collectAsState()
+    val s3Config by viewModel.s3Config.collectAsState()
+    val s3SyncState by viewModel.s3SyncState.collectAsState()
+    val s3Downloads by viewModel.s3Downloads.collectAsState()
     // 当前媒体项对应的片段：进度条高亮与拖出提示都以它为准。
     val activeClip = clipPlayback.clip?.takeIf { clip ->
         playerState.currentTrack?.id == "clip:" + clip.id
@@ -201,6 +205,9 @@ fun QYMusicApp(
     var karaokeDraftEditorTrackId by rememberSaveable { mutableStateOf<String?>(null) }
     var tagEditorTrackId by rememberSaveable { mutableStateOf<String?>(null) }
     var downloadSettingsReturnName by rememberSaveable {
+        mutableStateOf(AppScreen.SETTINGS.name)
+    }
+    var s3SyncReturnName by rememberSaveable {
         mutableStateOf(AppScreen.SETTINGS.name)
     }
     var karaokeEditorReturnScreenName by rememberSaveable {
@@ -617,6 +624,8 @@ fun QYMusicApp(
             appScreen == AppScreen.HISTORY -> appScreenName = AppScreen.LIBRARY.name
             appScreen == AppScreen.DOWNLOAD_SETTINGS ->
                 appScreenName = downloadSettingsReturnName
+            appScreen == AppScreen.S3_SYNC ->
+                appScreenName = s3SyncReturnName
             appScreen == AppScreen.STATISTICS -> appScreenName = AppScreen.LIBRARY.name
             appScreen == AppScreen.CLIPS -> appScreenName = AppScreen.LIBRARY.name
             else -> appScreenName = AppScreen.LIBRARY.name
@@ -803,6 +812,11 @@ fun QYMusicApp(
                     appScreenName = AppScreen.CACHE.name
                     animateDrawerTo(0f)
                 },
+                onOpenS3Sync = {
+                    s3SyncReturnName = AppScreen.LIBRARY.name
+                    appScreenName = AppScreen.S3_SYNC.name
+                    animateDrawerTo(0f)
+                },
                 onOpenSettings = {
                     appScreenName = AppScreen.SETTINGS.name
                     animateDrawerTo(0f)
@@ -855,6 +869,33 @@ fun QYMusicApp(
             onDeleteTrack = { track ->
                 viewModel.removeTrackFromLibrary(track.id)
                 viewModel.rescan(showLoading = false, refreshing = true)
+            },
+            s3Downloads = s3Downloads,
+            onDeleteTrackLocalOnly = { track ->
+                viewModel.deleteTrackLocalOnly(track) { ok ->
+                    val msg = if (ok) {
+                        context.getString(R.string.s3_delete_local_only_done, track.title)
+                    } else {
+                        context.getString(R.string.track_delete_failed)
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDeleteTrackFromCloudAndLocal = { track ->
+                viewModel.deleteTrackFromCloudAndLocal(track) { result ->
+                    val msg = result.fold(
+                        onSuccess = {
+                            context.getString(R.string.s3_delete_cloud_and_local_done, track.title)
+                        },
+                        onFailure = { err ->
+                            context.getString(
+                                R.string.s3_delete_cloud_failed,
+                                err.message ?: err.javaClass.simpleName,
+                            )
+                        },
+                    )
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
             },
             onOpenKaraoke = { appScreenName = AppScreen.KARAOKE_HOME.name },
             onOpenStatistics = {
@@ -1066,7 +1107,39 @@ fun QYMusicApp(
                             downloadSettingsReturnName = AppScreen.SETTINGS.name
                             appScreenName = AppScreen.DOWNLOAD_SETTINGS.name
                         },
+                        onOpenS3Sync = {
+                            s3SyncReturnName = AppScreen.SETTINGS.name
+                            appScreenName = AppScreen.S3_SYNC.name
+                        },
         )
+                }
+
+                AppScreen.S3_SYNC -> Box(
+                    modifier = overlayTouchBlocker.background(MaterialTheme.colorScheme.background),
+                ) {
+                    S3SyncScreen(
+                        config = s3Config,
+                        syncState = s3SyncState,
+                        activeDownloads = s3Downloads,
+                        onBack = { appScreenName = s3SyncReturnName },
+                        onOpenDrawer = if (s3SyncReturnName == AppScreen.LIBRARY.name) openDrawer else null,
+                        onSaveConfig = viewModel::saveS3Config,
+                        onTestConnection = viewModel::testS3Connection,
+                        onSyncMetadataNow = viewModel::syncS3MetadataNow,
+                        onUploadPendingAudio = viewModel::uploadPendingS3Audio,
+                        onDownloadAllMissingAudio = viewModel::downloadAllMissingS3Audio,
+                        onCancelBulkOperations = viewModel::cancelS3BulkOperations,
+                        onCancelSingleDownload = viewModel::cancelS3TrackDownload,
+                        onClearLocalS3Audio = {
+                            viewModel.clearLocalS3Audio { count ->
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.s3_sync_clear_local_done, count),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                    )
                 }
 
                 AppScreen.TAG_EDITOR -> Box(
@@ -1496,6 +1569,7 @@ fun QYMusicApp(
                     isPlaying = libraryPlayerState.showPauseIcon,
                     phase = libraryPlayerState.phase,
                     bufferedPercent = libraryPlayerState.bufferedCachePercent,
+                    s3DownloadPercent = libraryPlayerState.s3DownloadPercent,
                     positionMs = miniPlayerPositionMs,
                     durationMs = libraryPlayerState.durationMs,
                     artwork = artwork,
@@ -1712,6 +1786,7 @@ private enum class AppScreen {
     SETTINGS,
     TAG_EDITOR,
     DOWNLOAD_SETTINGS,
+    S3_SYNC,
     ABOUT,
     DOWNLOAD,
     PLATFORM_PLAYLISTS,
@@ -1755,6 +1830,7 @@ private fun AppScreen.depth(): Int = when (this) {
     -> 1
 
     AppScreen.DOWNLOAD_SETTINGS,
+    AppScreen.S3_SYNC,
     AppScreen.KARAOKE_DRAFTS,
     AppScreen.KARAOKE_SETTINGS,
     AppScreen.KARAOKE_LIVE,
@@ -1787,6 +1863,7 @@ private fun AppScreen.isTopLevelNavPage(): Boolean = when (this) {
 private fun AppScreen.isSubPage(): Boolean = when (this) {
     AppScreen.TAG_EDITOR,
     AppScreen.DOWNLOAD_SETTINGS,
+    AppScreen.S3_SYNC,
     AppScreen.KARAOKE_SETTINGS,
     AppScreen.KARAOKE_DRAFTS,
     AppScreen.KARAOKE_LIVE,
@@ -1816,6 +1893,7 @@ private fun AppDrawerContent(
     onRescan: () -> Unit,
     onOpenStatistics: () -> Unit,
     onOpenCache: () -> Unit = {},
+    onOpenS3Sync: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
 ) {
@@ -1973,6 +2051,13 @@ private fun AppDrawerContent(
                 color = Color(0xFFE5533C),
                 selected = appScreen == AppScreen.CACHE,
                 onClick = onOpenCache,
+            )
+            DrawerMenuItem(
+                icon = Icons.Rounded.CloudSync,
+                label = stringResource(R.string.s3_sync_title),
+                color = Color(0xFF1E88E5),
+                selected = appScreen == AppScreen.S3_SYNC,
+                onClick = onOpenS3Sync,
             )
             DrawerMenuItem(
                 icon = Icons.Rounded.Settings,

@@ -20,7 +20,12 @@ import android.util.Log
 import com.qymusic.player.MainActivity
 import com.qymusic.player.data.QYMusicDatabase
 import com.qymusic.player.data.SettingsStore
+import com.qymusic.player.data.extractS3AudioHash
 import com.qymusic.player.data.toPlaybackMediaItem
+import com.qymusic.player.s3.MergedLibraryRepository
+import com.qymusic.player.s3.S3PlaybackRegistry
+import com.qymusic.player.s3.S3StoragePaths
+import com.qymusic.player.s3.S3StreamCache
 import com.qymusic.player.widget.NowPlayingWidget
 import com.qymusic.player.widget.NowPlayingWidgetProvider
 import com.qymusic.player.widget.WidgetPlaybackState
@@ -52,7 +57,7 @@ class PlaybackService : MediaSessionService() {
     /** 组件冷启动恢复进行中标记，防止连点触发多次重建队列。 */
     private var restoreInFlight = false
     private val settingsStore by lazy { SettingsStore(this) }
-    private val database by lazy { QYMusicDatabase(this) }
+    private val database by lazy { QYMusicDatabase.getInstance(this) }
     private val equalizerController by lazy {
         EqualizerControllerProvider.get(this)
     }
@@ -64,6 +69,13 @@ class PlaybackService : MediaSessionService() {
 
         // onEvents 是批量回调，天然把一次换曲/播放态切换合并成一次推送。
         override fun onEvents(player: Player, events: Player.Events) {
+            if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                val activeKey = player.currentMediaItem?.localConfiguration?.customCacheKey
+                    ?.takeIf { S3PlaybackRegistry.isS3CacheKey(it) }
+                ioScope.launch {
+                    S3StreamCache.setActivePlaybackKey(this@PlaybackService, activeKey)
+                }
+            }
             if (events.containsAny(
                     Player.EVENT_MEDIA_ITEM_TRANSITION,
                     Player.EVENT_MEDIA_METADATA_CHANGED,
@@ -272,13 +284,22 @@ class PlaybackService : MediaSessionService() {
         }
         val localUri = item?.localConfiguration?.uri?.takeIf {
             it.scheme == ContentResolver.SCHEME_CONTENT || it.scheme == ContentResolver.SCHEME_FILE
-        } ?: return
-        val localKey = "${item.mediaId}|local"
+        }
+        val s3Hash = item?.mediaId?.let(::extractS3AudioHash)
+        if (localUri == null && s3Hash == null) return
+        val localKey = "${item?.mediaId}|local"
         if (localKey == lastArtworkKey) return
         lastArtworkKey = localKey
         val appContext = applicationContext
         mainScope.launch(Dispatchers.Default) {
-            val bytes = NowPlayingWidget.readEmbeddedArtworkBytes(appContext, localUri)
+            val bytes = localUri?.let { NowPlayingWidget.readEmbeddedArtworkBytes(appContext, it) }
+                ?: s3Hash?.let { hash ->
+                    runCatching {
+                        S3StoragePaths.coverCacheFile(appContext, hash)
+                            .takeIf { it.exists() && it.length() > 0L }
+                            ?.readBytes()
+                    }.getOrNull()
+                }
                 ?: return@launch
             val decoded = NowPlayingWidget.decodeArtwork(bytes) ?: return@launch
             NowPlayingWidgetProvider.push(this@PlaybackService, state, decoded, localKey)
@@ -333,10 +354,18 @@ class PlaybackService : MediaSessionService() {
      */
     private fun restoreForWidgetCommand(keyCode: Int) {
         ioScope.launch {
-            val cached = runCatching { database.loadTrackCache() }.getOrNull().orEmpty()
+            val tracks = runCatching {
+                MergedLibraryRepository(this@PlaybackService, database)
+                    .buildMergedLibrary()
+                    .tracks
+            }.getOrNull().orEmpty()
             val memory = settingsStore.loadLastPlayback()
-            val tracks = cached.values.map { it.track }.sortedBy { it.title.lowercase() }
-            val trackIndex = memory?.let { m -> tracks.indexOfFirst { it.id == m.trackId } } ?: -1
+            val trackIndex = memory?.let { m ->
+                tracks.indexOfFirst { t ->
+                    t.id == m.trackId ||
+                        (t.audioHash != null && t.audioHash == extractS3AudioHash(m.trackId))
+                }
+            } ?: -1
             if (memory == null || trackIndex < 0) {
                 restoreInFlight = false
                 // 冷启动是 startForegroundService 拉起来的，恢复失败必须自行结束，
@@ -354,6 +383,12 @@ class PlaybackService : MediaSessionService() {
                 KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
                     startIndex = (trackIndex - 1).coerceAtLeast(0)
                     startPositionMs = 0L
+                }
+            }
+            // 若目标曲目是云端未落盘的 S3 曲目，提前登记到 S3PlaybackRegistry 以便直接流式起播
+            tracks.getOrNull(startIndex)?.let { target ->
+                if (target.cacheKey != null && S3PlaybackRegistry.isS3CacheKey(target.cacheKey)) {
+                    S3PlaybackRegistry.findOrLoad(this@PlaybackService, target.cacheKey)
                 }
             }
             Log.i(AUDIO_LOG_TAG, "组件冷恢复：keyCode=$keyCode trackIndex=$trackIndex startIndex=$startIndex")

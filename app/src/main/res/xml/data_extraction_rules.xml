@@ -5,15 +5,13 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <include domain="sharedpref" path="." />
+        <exclude domain="sharedpref" path="qy_music_s3_secret.xml" />
+        <exclude domain="file" path="s3_stream_cache" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <include domain="sharedpref" path="." />
+        <exclude domain="sharedpref" path="qy_music_s3_secret.xml" />
+        <exclude domain="file" path="s3_stream_cache" />
     </device-transfer>
-    -->
 </data-extraction-rules>

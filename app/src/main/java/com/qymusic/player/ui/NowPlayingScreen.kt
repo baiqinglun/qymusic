@@ -4526,7 +4526,9 @@ private fun ProgressControls(
         PlaybackPhase.BUFFERING -> playerState.bufferedCachePercent?.let {
             stringResource(R.string.playback_buffered_percent, it)
         } ?: stringResource(R.string.playback_buffering)
-        else -> null
+        else -> playerState.s3DownloadPercent?.let {
+            stringResource(R.string.s3_track_downloading_percent, it)
+        }
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {

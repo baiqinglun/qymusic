@@ -15,19 +15,21 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheKeyFactory
 import androidx.media3.datasource.cache.SimpleCache
 import com.qymusic.player.data.OnlineRequestHeaders
+import com.qymusic.player.s3.AwsSigV4Signer
+import com.qymusic.player.s3.S3PlaybackRegistry
+import com.qymusic.player.s3.S3StreamCache
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArraySet
 
 /**
- * 在线音频的数据源链：
- *
- *   DefaultHttpDataSource（UA / 超时 / 跨协议重定向）
- *     → ResolvingDataSource（按 cacheKey 注入 Referer）
- *     → CacheDataSource（边播边写 SimpleCache，512KB 分片）
- *
- * CacheDataSource 把网络字节同时交给播放器和缓存文件，播放器只等 LoadControl 的
- * 起播缓冲，不会等整首；缓存 key 用 MediaItem 的 customCacheKey（songId|音质），
- * 不用带签名的完整 URL，否则直链一换就永远命中不了。
+ * 音频统一数据源分流工厂：
+ * 1. S3 云端曲目（`s3://` 或 `DataSpec.key` 以 `s3:` 开头）：
+ *    走独立 `S3StreamCache`（`noBackupFilesDir/s3_stream_cache`，与 256MB `preview_audio_cache` 彻底物理隔离）
+ *    + `ResolvingDataSource` 实时注入 AWS SigV4 签名头与目标 URL，支持 250ms 快起播与任意 Seek Range。
+ * 2. 在线试听曲目（`http` / `https`）：
+ *    保持现有 256MB `preview_audio_cache` 链路不变。
+ * 3. 本地文件（`content://` / `file://`）：
+ *    走 `DefaultDataSource` 零网络直读。
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 class OnlineDataSourceFactory(
@@ -39,10 +41,11 @@ class OnlineDataSourceFactory(
 
     private class SplitDataSource(
         private val context: Context,
-        private val cache: SimpleCache,
+        private val previewCache: SimpleCache,
     ) : DataSource {
         private val listeners = CopyOnWriteArraySet<TransferListener>()
         private var active: DataSource? = null
+        private var s3Source: DataSource? = null
         private var httpSource: DataSource? = null
         private var otherSource: DataSource? = null
 
@@ -51,7 +54,8 @@ class OnlineDataSourceFactory(
         }
 
         override fun open(dataSpec: DataSpec): Long {
-            val source = sourceFor(dataSpec.uri)
+            val isS3 = isS3DataSpec(dataSpec)
+            val source = sourceFor(dataSpec, isS3)
             listeners.forEach(source::addTransferListener)
             active = source
             return try {
@@ -60,7 +64,7 @@ class OnlineDataSourceFactory(
                     .setFlags(dataSpec.flags or DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION)
                     .build()
                 val length = source.open(cacheSpec)
-                recordContentLength(dataSpec, source)
+                recordContentLength(dataSpec, source, isS3)
                 length
             } catch (error: IOException) {
                 active = null
@@ -69,8 +73,17 @@ class OnlineDataSourceFactory(
             }
         }
 
-        private fun sourceFor(uri: Uri): DataSource {
-            val scheme = uri.scheme.orEmpty().lowercase()
+        private fun isS3DataSpec(dataSpec: DataSpec): Boolean {
+            val scheme = dataSpec.uri.scheme.orEmpty().lowercase()
+            return scheme == "s3" || S3PlaybackRegistry.isS3CacheKey(dataSpec.key)
+        }
+
+        private fun sourceFor(dataSpec: DataSpec, isS3: Boolean): DataSource {
+            if (isS3) {
+                s3Source?.let { return it }
+                return createS3Source().also { s3Source = it }
+            }
+            val scheme = dataSpec.uri.scheme.orEmpty().lowercase()
             if (scheme == "http" || scheme == "https") {
                 httpSource?.let { return it }
                 return createHttpSource().also { httpSource = it }
@@ -81,6 +94,66 @@ class OnlineDataSourceFactory(
             }
         }
 
+        /**
+         * S3 边听边下流式数据源：
+         * - 使用独立 `S3StreamCache`（NoOpCacheEvictor），绝不挤占或被 256MB `preview_audio_cache` 淘汰；
+         * - 每次上游打开（包括 Seek 触发的新 Range 请求）都实时按当前 S3Config 计算 AWS SigV4 签名头；
+         * - 不将 `Range` 编入 SignedHeaders，允许 `DefaultHttpDataSource` 自由附加字节区间。
+         */
+        private fun createS3Source(): DataSource {
+            val s3Cache = S3StreamCache.get(context)
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setUserAgent(OnlineRequestHeaders.USER_AGENT)
+                .setConnectTimeoutMs(CONNECT_TIMEOUT_MS)
+                .setReadTimeoutMs(READ_TIMEOUT_MS)
+                .setAllowCrossProtocolRedirects(true)
+
+            val resolver = ResolvingDataSource.Resolver { dataSpec ->
+                val cacheKey = dataSpec.key
+                    ?: dataSpec.uri.lastPathSegment?.substringBeforeLast('.')?.let { "s3:$it" }
+                val record = S3PlaybackRegistry.findOrLoad(context, cacheKey)
+                    ?: throw IOException("未找到 S3 曲目映射: $cacheKey")
+                val cfg = S3PlaybackRegistry.currentConfig(context)
+                cfg.validate()?.let { throw IOException("S3 配置无效: $it") }
+
+                val signed = AwsSigV4Signer.signRequest(
+                    config = cfg,
+                    method = "GET",
+                    objectKey = record.objectKey,
+                    payloadSha256 = AwsSigV4Signer.EMPTY_PAYLOAD_SHA256,
+                )
+                // DefaultHttpDataSource 会根据 URL 自动设置 Host，只注入 SigV4 必需头避免重复 Host
+                val authHeaders = linkedMapOf(
+                    "Authorization" to signed.headers.getValue("Authorization"),
+                    "x-amz-date" to signed.headers.getValue("x-amz-date"),
+                    "x-amz-content-sha256" to signed.headers.getValue("x-amz-content-sha256"),
+                )
+                dataSpec.buildUpon()
+                    .setUri(Uri.parse(signed.url))
+                    .setKey(record.cacheKey)
+                    .setHttpRequestHeaders(authHeaders)
+                    .build()
+            }
+
+            val resolvingFactory = ResolvingDataSource.Factory(httpFactory, resolver)
+            return CacheDataSource.Factory()
+                .setCache(s3Cache)
+                .setCacheWriteDataSinkFactory(
+                    CacheDataSink.Factory()
+                        .setCache(s3Cache)
+                        .setFragmentSize(CACHE_FRAGMENT_SIZE_BYTES),
+                )
+                .setCacheKeyFactory(
+                    CacheKeyFactory { dataSpec ->
+                        dataSpec.key?.takeIf(String::isNotBlank)
+                            ?: dataSpec.uri.toString()
+                    },
+                )
+                .setUpstreamDataSourceFactory(resolvingFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                .createDataSource()
+        }
+
         private fun createHttpSource(): DataSource {
             val httpFactory = DefaultHttpDataSource.Factory()
                 .setUserAgent(OnlineRequestHeaders.USER_AGENT)
@@ -89,9 +162,6 @@ class OnlineDataSourceFactory(
                 .setAllowCrossProtocolRedirects(true)
                 .setDefaultRequestProperties(OnlineRequestHeaders.defaultHeaders())
 
-            // DataSpec.key 来自 MediaItem.customCacheKey；按它查来源并补 Referer。
-            // 放在 ResolvingDataSource 里而不是改 DefaultHttpDataSource 的全局头，
-            // 是因为同一播放器里不同平台的歌需要不同的 Referer。
             val resolver = ResolvingDataSource.Resolver { dataSpec ->
                 val headers = OnlinePlaybackRegistry.headersFor(dataSpec.key)
                 if (headers.isEmpty()) {
@@ -103,13 +173,10 @@ class OnlineDataSourceFactory(
             val resolvingFactory = ResolvingDataSource.Factory(httpFactory, resolver)
 
             return CacheDataSource.Factory()
-                .setCache(cache)
+                .setCache(previewCache)
                 .setCacheWriteDataSinkFactory(
                     CacheDataSink.Factory()
-                        .setCache(cache)
-                        // 默认分片是 5MB：播放中 getCachedBytes 会长时间为 0，
-                        // 缓存列表就像“没有大小”。512KB 让进度接近实时可见，
-                        // 也保证出声瞬间的 cachedBytes 远小于 1MB。
+                        .setCache(previewCache)
                         .setFragmentSize(CACHE_FRAGMENT_SIZE_BYTES),
                 )
                 .setCacheKeyFactory(
@@ -119,16 +186,20 @@ class OnlineDataSourceFactory(
                     },
                 )
                 .setUpstreamDataSourceFactory(resolvingFactory)
-                // 磁盘满 / 缓存写失败时继续走网络，保证“能播”优先。
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
                 .createDataSource()
         }
 
-        private fun recordContentLength(dataSpec: DataSpec, source: DataSource) {
+        private fun recordContentLength(dataSpec: DataSpec, source: DataSource, isS3: Boolean) {
             val key = dataSpec.key ?: return
             val total = totalBytesOf(source.responseHeaders) ?: return
-            OnlinePlaybackRegistry.recordContentLength(key, total, source.uri?.toString())
-            Log.i(CACHE_LOG_TAG, "contentLength key=$key total=${total}B")
+            if (isS3) {
+                S3PlaybackRegistry.recordContentLength(key, total)
+                S3StreamCache.recordContentLength(context, key, total)
+            } else {
+                OnlinePlaybackRegistry.recordContentLength(key, total, source.uri?.toString())
+            }
+            Log.i(CACHE_LOG_TAG, "contentLength key=$key total=${total}B s3=$isS3")
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {

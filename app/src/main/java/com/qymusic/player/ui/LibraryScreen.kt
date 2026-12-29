@@ -62,6 +62,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.DeleteForever
@@ -187,6 +188,9 @@ fun LibraryScreen(
     onPlayNext: (Track) -> Unit,
     onEditTags: (Track) -> Unit,
     onDeleteTrack: (Track) -> Unit,
+    s3Downloads: Map<String, com.qymusic.player.data.S3DownloadProgress> = emptyMap(),
+    onDeleteTrackLocalOnly: ((Track) -> Unit)? = null,
+    onDeleteTrackFromCloudAndLocal: ((Track) -> Unit)? = null,
     onTogglePlayPause: () -> Unit,
     onCreatePlaylist: (String, String?) -> Unit,
     onSetTrackInPlaylist: (Long, String, Boolean) -> Unit,
@@ -939,6 +943,9 @@ fun LibraryScreen(
                                 onShowProperties = showProperties,
                                 onEditTags = onEditTags,
                                 onDeleteTrack = onDeleteTrack,
+                                s3Downloads = s3Downloads,
+                                onDeleteTrackLocalOnly = onDeleteTrackLocalOnly,
+                                onDeleteTrackFromCloudAndLocal = onDeleteTrackFromCloudAndLocal,
                                 onOpenAlbum = { track ->
                                     openAlbum(track.album.ifBlank { unknownAlbum })
                                 },
@@ -1194,6 +1201,9 @@ fun LibraryScreen(
                                 onShowProperties = showProperties,
                                 onEditTags = onEditTags,
                                 onDeleteTrack = onDeleteTrack,
+                                s3Downloads = s3Downloads,
+                                onDeleteTrackLocalOnly = onDeleteTrackLocalOnly,
+                                onDeleteTrackFromCloudAndLocal = onDeleteTrackFromCloudAndLocal,
                                 onOpenAlbum = { track ->
                                     openAlbum(track.album.ifBlank { unknownAlbum })
                                 },
@@ -2009,6 +2019,9 @@ private fun SongsContent(
     onShowProperties: (Track) -> Unit,
     onEditTags: (Track) -> Unit,
     onDeleteTrack: (Track) -> Unit,
+    s3Downloads: Map<String, com.qymusic.player.data.S3DownloadProgress> = emptyMap(),
+    onDeleteTrackLocalOnly: ((Track) -> Unit)? = null,
+    onDeleteTrackFromCloudAndLocal: ((Track) -> Unit)? = null,
     onOpenAlbum: (Track) -> Unit,
     onOpenArtist: (Track) -> Unit,
     showAlphabetRail: Boolean = true,
@@ -2045,6 +2058,9 @@ private fun SongsContent(
             onShowProperties = onShowProperties,
             onEditTags = onEditTags,
             onDeleteTrack = onDeleteTrack,
+            s3Downloads = s3Downloads,
+            onDeleteTrackLocalOnly = onDeleteTrackLocalOnly,
+            onDeleteTrackFromCloudAndLocal = onDeleteTrackFromCloudAndLocal,
             onOpenAlbum = onOpenAlbum,
             onOpenArtist = onOpenArtist,
             listState = listState,
@@ -2152,6 +2168,9 @@ private fun GroupTracksContent(
     onShowProperties: (Track) -> Unit,
     onEditTags: (Track) -> Unit,
     onDeleteTrack: (Track) -> Unit,
+    s3Downloads: Map<String, com.qymusic.player.data.S3DownloadProgress> = emptyMap(),
+    onDeleteTrackLocalOnly: ((Track) -> Unit)? = null,
+    onDeleteTrackFromCloudAndLocal: ((Track) -> Unit)? = null,
     onOpenAlbum: (Track) -> Unit,
     onOpenArtist: (Track) -> Unit,
 ) {
@@ -2175,6 +2194,9 @@ private fun GroupTracksContent(
         onShowProperties = onShowProperties,
         onEditTags = onEditTags,
         onDeleteTrack = onDeleteTrack,
+        s3Downloads = s3Downloads,
+        onDeleteTrackLocalOnly = onDeleteTrackLocalOnly,
+        onDeleteTrackFromCloudAndLocal = onDeleteTrackFromCloudAndLocal,
         onOpenAlbum = onOpenAlbum,
         onOpenArtist = onOpenArtist,
     )
@@ -2194,6 +2216,9 @@ internal fun TrackList(
     onShowProperties: (Track) -> Unit,
     onEditTags: (Track) -> Unit,
     onDeleteTrack: (Track) -> Unit,
+    s3Downloads: Map<String, com.qymusic.player.data.S3DownloadProgress> = emptyMap(),
+    onDeleteTrackLocalOnly: ((Track) -> Unit)? = null,
+    onDeleteTrackFromCloudAndLocal: ((Track) -> Unit)? = null,
     onOpenAlbum: (Track) -> Unit,
     onOpenArtist: (Track) -> Unit,
     listState: LazyListState = rememberLazyListState(),
@@ -2212,12 +2237,15 @@ internal fun TrackList(
                 isCurrent = track.id == currentTrackId,
                 isPlaying = isPlaying && track.id == currentTrackId,
                 reveal = animateEntrance,
+                s3Download = track.audioHash?.let(s3Downloads::get),
                 onClick = { onPlayTrack(track) },
                 onPlayNext = onPlayNext,
                 onAddToPlaylist = onAddToPlaylist,
                 onShowProperties = onShowProperties,
-            onEditTags = onEditTags,
-            onDeleteTrack = onDeleteTrack,
+                onEditTags = onEditTags,
+                onDeleteTrack = onDeleteTrack,
+                onDeleteTrackLocalOnly = onDeleteTrackLocalOnly,
+                onDeleteTrackFromCloudAndLocal = onDeleteTrackFromCloudAndLocal,
                 onOpenAlbum = onOpenAlbum,
                 onOpenArtist = onOpenArtist,
             )
@@ -2310,12 +2338,15 @@ private fun TrackRow(
     isCurrent: Boolean,
     isPlaying: Boolean,
     reveal: Boolean,
+    s3Download: com.qymusic.player.data.S3DownloadProgress? = null,
     onClick: () -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
     onShowProperties: (Track) -> Unit,
     onEditTags: (Track) -> Unit,
     onDeleteTrack: (Track) -> Unit,
+    onDeleteTrackLocalOnly: ((Track) -> Unit)? = null,
+    onDeleteTrackFromCloudAndLocal: ((Track) -> Unit)? = null,
     onOpenAlbum: (Track) -> Unit,
     onOpenArtist: (Track) -> Unit,
 ) {
@@ -2374,6 +2405,35 @@ private fun TrackRow(
                         .padding(start = 6.dp)
                         .blockReveal(qualityReveal, revealOffsetPx),
                 )
+                when (track.availability) {
+                    com.qymusic.player.data.TrackAvailability.CLOUD_ONLY -> {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudQueue,
+                            contentDescription = stringResource(R.string.s3_track_cloud_only),
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .size(15.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    com.qymusic.player.data.TrackAvailability.DOWNLOADING -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .size(13.dp),
+                            strokeWidth = 1.8.dp,
+                        )
+                        s3Download?.percent?.let { pct ->
+                            Text(
+                                text = "$pct%",
+                                modifier = Modifier.padding(start = 3.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    com.qymusic.player.data.TrackAvailability.LOCAL -> Unit
+                }
                 if (isCurrent) {
                     Icon(
                         imageVector = Icons.Rounded.GraphicEq,
@@ -2505,41 +2565,93 @@ private fun TrackRow(
             }
         }
         if (showDeleteConfirm) {
-            AlertDialog(
-                onDismissRequest = { showDeleteConfirm = false },
-                title = { Text(text = stringResource(R.string.track_delete_confirm_title)) },
-                text = {
-                    Text(
-                        text = stringResource(
-                            R.string.track_delete_confirm_message,
-                            track.title,
-                        ),
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showDeleteConfirm = false
-                        val deleted = deleteTrackFile(context, track)
-                        val message = if (deleted) {
-                            context.getString(R.string.track_delete_done, track.title)
-                        } else {
-                            context.getString(R.string.track_delete_failed)
+            if (track.isS3ManagedOrCloud &&
+                (onDeleteTrackLocalOnly != null || onDeleteTrackFromCloudAndLocal != null)
+            ) {
+                AlertDialog(
+                    onDismissRequest = { showDeleteConfirm = false },
+                    title = { Text(text = stringResource(R.string.s3_delete_dialog_title)) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = stringResource(
+                                    R.string.s3_delete_dialog_message,
+                                    track.title,
+                                ),
+                            )
+                            if (track.availability != com.qymusic.player.data.TrackAvailability.CLOUD_ONLY &&
+                                onDeleteTrackLocalOnly != null
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        showDeleteConfirm = false
+                                        onDeleteTrackLocalOnly(track)
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(text = stringResource(R.string.s3_delete_local_only))
+                                }
+                            }
+                            if (onDeleteTrackFromCloudAndLocal != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        showDeleteConfirm = false
+                                        onDeleteTrackFromCloudAndLocal(track)
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.s3_delete_cloud_and_local),
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
                         }
-                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                        if (deleted) onDeleteTrack(track)
-                    }) {
+                    },
+                    confirmButton = {},
+                    dismissButton = {
+                        TextButton(onClick = { showDeleteConfirm = false }) {
+                            Text(text = stringResource(R.string.cancel))
+                        }
+                    },
+                )
+            } else {
+                AlertDialog(
+                    onDismissRequest = { showDeleteConfirm = false },
+                    title = { Text(text = stringResource(R.string.track_delete_confirm_title)) },
+                    text = {
                         Text(
-                            text = stringResource(R.string.track_menu_delete),
-                            color = MaterialTheme.colorScheme.error,
+                            text = stringResource(
+                                R.string.track_delete_confirm_message,
+                                track.title,
+                            ),
                         )
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showDeleteConfirm = false }) {
-                        Text(text = stringResource(R.string.cancel))
-                    }
-                },
-            )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showDeleteConfirm = false
+                            val deleted = deleteTrackFile(context, track)
+                            val message = if (deleted) {
+                                context.getString(R.string.track_delete_done, track.title)
+                            } else {
+                                context.getString(R.string.track_delete_failed)
+                            }
+                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                            if (deleted) onDeleteTrack(track)
+                        }) {
+                            Text(
+                                text = stringResource(R.string.track_menu_delete),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showDeleteConfirm = false }) {
+                            Text(text = stringResource(R.string.cancel))
+                        }
+                    },
+                )
+            }
         }
     }
 }

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -113,6 +114,7 @@ fun SettingsScreen(
     audioOutput: AudioOutputInfo,
     onBack: () -> Unit,
     onOpenDownloadSettings: () -> Unit = {},
+    onOpenS3Sync: () -> Unit = {},
     onOpenDrawer: (() -> Unit)? = null,
     // 播放页浮层打开时返回键要先关播放页，由宿主禁用子分类的返回拦截
     backEnabled: Boolean = true,
@@ -244,6 +246,11 @@ fun SettingsScreen(
                                         title = stringResource(R.string.download_settings_open),
                                         icon = Icons.Rounded.Download,
                                         onClick = onOpenDownloadSettings,
+                                    )
+                                    SettingsCategoryRow(
+                                        title = stringResource(R.string.s3_sync_title),
+                                        icon = Icons.Rounded.CloudSync,
+                                        onClick = onOpenS3Sync,
                                     )
                                     SettingsCategoryRow(
                                         title = stringResource(R.string.lyrics_settings),

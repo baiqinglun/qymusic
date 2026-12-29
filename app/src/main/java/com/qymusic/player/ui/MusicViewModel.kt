@@ -65,8 +65,19 @@ import com.qymusic.player.playback.PlaybackCache
 import com.qymusic.player.playback.OnlinePlaybackRecord
 import com.qymusic.player.playback.OnlinePlaybackRegistry
 import com.qymusic.player.data.Track
+import com.qymusic.player.data.TrackAvailability
 import com.qymusic.player.data.TrackPlaybackStats
 import com.qymusic.player.data.UserPlaylist
+import com.qymusic.player.data.S3DownloadProgress
+import com.qymusic.player.data.S3DownloadState
+import com.qymusic.player.data.extractS3AudioHash
+import com.qymusic.player.s3.S3Config
+import com.qymusic.player.s3.S3ConfigStore
+import com.qymusic.player.s3.S3PlaybackRegistry
+import com.qymusic.player.s3.S3StoragePaths
+import com.qymusic.player.s3.S3StreamCache
+import com.qymusic.player.s3.S3SyncEngine
+import com.qymusic.player.s3.S3SyncUiState
 import com.qymusic.player.lyrics.LrcParser
 import com.qymusic.player.lyrics.Lyrics
 import com.qymusic.player.lyrics.LyricsRepository
@@ -166,6 +177,8 @@ data class PlayerUiState(
     /** 在线曲目已写入缓存的字节数与百分比；总大小未知时百分比为 null。 */
     val bufferedCacheBytes: Long = 0L,
     val bufferedCachePercent: Int? = null,
+    /** S3 边听边下后台完整下载百分比（独立于播放器缓冲百分比）。 */
+    val s3DownloadPercent: Int? = null,
     val queue: List<Track> = emptyList(),
     val playbackMode: PlaybackMode = PlaybackMode.SEQUENTIAL,
     val speed: Float = 1f,
@@ -259,7 +272,25 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val previewCacheItems: StateFlow<List<PreviewCacheItem>> =
         _previewCacheItems.asStateFlow()
     private val settingsStore = SettingsStore(application)
-    private val database = QYMusicDatabase(application)
+    private val database = QYMusicDatabase.getInstance(application)
+    private val s3ConfigStore = S3ConfigStore(application)
+    private val s3SyncEngine = S3SyncEngine(
+        context = application,
+        configStore = s3ConfigStore,
+        database = database,
+        clipStore = musicClipStore,
+        lyricsRepository = lyricsRepository,
+        onLibraryDataChanged = {
+            refreshMergedTracks()
+            refreshPlaylists()
+            refreshStats()
+            _musicClips.value = musicClipStore.all()
+            _clipRules.value = musicClipStore.allRules()
+        },
+    )
+    val s3Config: StateFlow<S3Config> = s3ConfigStore.config
+    val s3SyncState: StateFlow<S3SyncUiState> = s3SyncEngine.state
+    val s3Downloads: StateFlow<Map<String, S3DownloadProgress>> = s3SyncEngine.downloader.downloads
     private val equalizerController = EqualizerControllerProvider.get(application)
     private val karaokeRecorder = KaraokeRecorder(application)
     private val karaokePlayer = KaraokePlayer(application)
@@ -526,6 +557,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             // 用户真正播放时由 updateListeningStats 补建会话。
             if (controller?.playWhenReady == true) {
                 recordPlayStart(track)
+                ensureS3DownloadIfNeeded(track)
+            }
+            val activeS3Key = track.cacheKey?.takeIf { S3PlaybackRegistry.isS3CacheKey(it) }
+            viewModelScope.launch(Dispatchers.IO) {
+                S3StreamCache.setActivePlaybackKey(app, activeS3Key)
             }
             if (pendingSong != null) {
                 loadTrackDetails(track)
@@ -658,20 +694,98 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         refreshStats()
         refreshPlaylists()
+        // 监听 S3 后台边听边下进度：实时更新曲库条目状态与播放页下载百分比
+        viewModelScope.launch {
+            s3Downloads.collect { dlMap ->
+                updateTracksAvailabilityFromDownloads(dlMap)
+                val currentHash = _playerState.value.currentTrack?.audioHash
+                val currentDl = currentHash?.let(dlMap::get)
+                val dlPercent = if (currentDl != null &&
+                    (currentDl.state == S3DownloadState.DOWNLOADING || currentDl.state == S3DownloadState.FINALIZING)
+                ) {
+                    currentDl.percent ?: 0
+                } else {
+                    null
+                }
+                if (_playerState.value.s3DownloadPercent != dlPercent) {
+                    _playerState.update { it.copy(s3DownloadPercent = dlPercent) }
+                }
+            }
+        }
     }
 
-    /** 启动时加载数据库里的曲目缓存；没有缓存就保持空列表等待用户手动扫描。 */
+    /** 刷新融合曲库（本地 SAF + S3 已落盘 + 仅云端曲目）。 */
+    fun refreshMergedTracks() {
+        viewModelScope.launch {
+            val snap = withContext(Dispatchers.IO) {
+                s3SyncEngine.mergedLibrary.buildMergedLibrary(downloads = s3Downloads.value)
+            }
+            _tracks.value = snap.tracks
+            s3SyncEngine.refreshStorageCounters(snap)
+            if (snap.tracks.isNotEmpty() && _scanState.value is ScanUiState.Idle) {
+                _scanState.value = ScanUiState.Complete(snap.tracks.size)
+            }
+            restorePlaybackIfReady()
+        }
+    }
+
+    private fun updateTracksAvailabilityFromDownloads(dlMap: Map<String, S3DownloadProgress>) {
+        val current = _tracks.value
+        if (current.isEmpty()) return
+        var changed = false
+        val updated = current.map { track ->
+            val hash = track.audioHash ?: return@map track
+            if (track.availability == TrackAvailability.LOCAL) return@map track
+            val dl = dlMap[hash]
+            val targetAvailability = if (dl != null &&
+                (dl.state == S3DownloadState.DOWNLOADING || dl.state == S3DownloadState.FINALIZING)
+            ) {
+                TrackAvailability.DOWNLOADING
+            } else {
+                TrackAvailability.CLOUD_ONLY
+            }
+            if (targetAvailability != track.availability) {
+                changed = true
+                track.copy(availability = targetAvailability)
+            } else {
+                track
+            }
+        }
+        if (changed) {
+            _tracks.value = updated
+        }
+    }
+
+    private fun ensureS3DownloadIfNeeded(track: Track) {
+        val hash = track.audioHash ?: return
+        if (track.availability == TrackAvailability.LOCAL) return
+        viewModelScope.launch(Dispatchers.IO) {
+            S3PlaybackRegistry.findOrLoad(app, track.cacheKey ?: track.id)
+            // 用户主动点击云端歌曲播放：先尝试后台补洞（遵循仅 Wi-Fi 设置，失败不阻断前台流式试播）
+            s3SyncEngine.downloader.ensureFullDownload(hash, bypassWifiCheck = false)
+        }
+    }
+
+    /** 启动时加载数据库里的融合曲库（含云端与已落盘 S3 曲目）；无任何曲目才停留在 Idle。 */
     private fun loadCachedTracks() {
         viewModelScope.launch {
             val cached = withContext(Dispatchers.IO) { database.loadTrackCache() }
-            if (cached.isEmpty()) {
+            val merged = withContext(Dispatchers.IO) {
+                s3SyncEngine.mergedLibrary.buildMergedLibrary(
+                    safTracks = cached.values.toList(),
+                    downloads = s3Downloads.value,
+                )
+            }
+            s3SyncEngine.refreshStorageCounters(merged)
+            if (merged.tracks.isEmpty()) {
                 _scanState.value = ScanUiState.Idle
                 launchPostStartupRescanIfNeeded()
                 return@launch
             }
-            _tracks.value = cached.values
-                .map { it.track }
-                .sortedBy { it.title.lowercase() }
+            _tracks.value = merged.tracks
+            if (cached.isNotEmpty()) {
+                s3SyncEngine.runBackgroundHashing(cached.values)
+            }
             if (
                 settings.value.rescanOnLaunch &&
                 settings.value.launchScanTiming == LaunchScanTiming.AFTER_STARTUP &&
@@ -679,7 +793,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             ) {
                 rescan(showLoading = false, refreshing = true)
             } else {
-                _scanState.value = ScanUiState.Complete(cached.size)
+                _scanState.value = ScanUiState.Complete(merged.tracks.size)
             }
             restorePlaybackIfReady()
         }
@@ -753,9 +867,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         scanJob?.cancel()
         val foldersToScan = _folders.value
         if (foldersToScan.isEmpty()) {
-            _tracks.value = emptyList()
-            if (showLoading || refreshing) {
-                _scanState.value = ScanUiState.Complete(0)
+            scanJob = viewModelScope.launch {
+                val merged = withContext(Dispatchers.IO) {
+                    database.replaceTrackCache(emptyList())
+                    s3SyncEngine.mergedLibrary.buildMergedLibrary(
+                        safTracks = emptyList(),
+                        downloads = s3Downloads.value,
+                    )
+                }
+                _tracks.value = merged.tracks
+                s3SyncEngine.refreshStorageCounters(merged)
+                if (showLoading || refreshing) {
+                    _scanState.value = ScanUiState.Complete(merged.tracks.size)
+                }
             }
             return
         }
@@ -767,18 +891,24 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         scanJob = viewModelScope.launch {
             val scanStartedAt = SystemClock.elapsedRealtime()
-            // 扫描期间界面只显示 loading，这里不再中途回填列表：
-            // 扫完一次性渲染，避免边扫边刷列表看着卡。
             val cached = withContext(Dispatchers.IO) { database.loadTrackCache() }
 
             runCatching { scanner.scan(foldersToScan, cached) }
                 .onSuccess { scannedTracks ->
-                    _tracks.value = scannedTracks.map { it.track }
-                    _scanState.value = ScanUiState.Complete(scannedTracks.size)
-                    withContext(Dispatchers.IO) { database.replaceTrackCache(scannedTracks) }
+                    val merged = withContext(Dispatchers.IO) {
+                        database.replaceTrackCache(scannedTracks)
+                        s3SyncEngine.mergedLibrary.buildMergedLibrary(
+                            safTracks = scannedTracks,
+                            downloads = s3Downloads.value,
+                        )
+                    }
+                    _tracks.value = merged.tracks
+                    _scanState.value = ScanUiState.Complete(merged.tracks.size)
+                    s3SyncEngine.refreshStorageCounters(merged)
+                    s3SyncEngine.runBackgroundHashing(scannedTracks)
                     Log.i(
                         SCAN_LOG_TAG,
-                        "扫描完成：${scannedTracks.size} 首，用时 " +
+                        "扫描完成：本地 ${scannedTracks.size} 首，融合总计 ${merged.tracks.size} 首，用时 " +
                             "${SystemClock.elapsedRealtime() - scanStartedAt}ms，" +
                             "复用缓存 ${scannedTracks.count { cached.containsKey(it.track.id) }} 首",
                     )
@@ -1552,6 +1682,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         loadTrackDetails(track)
+        ensureS3DownloadIfNeeded(track)
+        val activeS3Key = track.cacheKey?.takeIf { S3PlaybackRegistry.isS3CacheKey(it) }
+        viewModelScope.launch(Dispatchers.IO) {
+            S3StreamCache.setActivePlaybackKey(app, activeS3Key)
+        }
         activeController.setMediaItems(queue.map(::toMediaItem), index, 0L)
         activeController.prepare()
         playWithFade(activeController)
@@ -2322,7 +2457,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         lyricOffsetSaveTrackId = trackId
         lyricOffsetSaveJob = viewModelScope.launch(Dispatchers.IO) {
             delay(LYRIC_OFFSET_SAVE_DEBOUNCE_MS)
-            database.setLyricOffset(trackId, clamped)
+            val hash = _playerState.value.currentTrack?.audioHash
+            database.setLyricOffset(trackId, clamped, hash)
         }
     }
 
@@ -2412,13 +2548,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun recentPlayedTracks(limit: Int = 50): List<RecentPlayedTrack> {
         val rows = database.getRecentPlaySessions(limit * 3)
         val byId = _tracks.value.associateBy { it.id }
+        val byHash = _tracks.value.mapNotNull { t -> t.audioHash?.let { it to t } }.toMap()
         val out = mutableListOf<RecentPlayedTrack>()
         val seenTracks = mutableSetOf<String>()
         for (row in rows) {
-            // 每首歌只保留最近一次播放
-            if (row.trackId in seenTracks) continue
-            val track = byId[row.trackId] ?: continue
-            seenTracks += row.trackId
+            val track = byId[row.trackId]
+                ?: extractS3AudioHash(row.trackId)?.let(byHash::get)
+                ?: continue
+            if (track.id in seenTracks) continue
+            seenTracks += track.id
             out += RecentPlayedTrack(
                 track = track,
                 playedAtMs = row.startedAtMs,
@@ -2496,14 +2634,18 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             _trackComments.value = emptyList()
             return
         }
+        val audioHash = _tracks.value.firstOrNull { it.id == trackId }?.audioHash
+            ?: _playerState.value.currentTrack?.takeIf { it.id == trackId }?.audioHash
         viewModelScope.launch(Dispatchers.IO) {
-            _trackComments.value = database.commentsForTrack(trackId)
+            _trackComments.value = database.commentsForTrack(trackId, audioHash)
         }
     }
 
     fun addComment(trackId: String, text: String, emoji: String?, parentId: Long? = null) {
         val trimmed = text.trim()
         if (trackId.isBlank() || trimmed.isEmpty()) return
+        val audioHash = _tracks.value.firstOrNull { it.id == trackId }?.audioHash
+            ?: _playerState.value.currentTrack?.takeIf { it.id == trackId }?.audioHash
         viewModelScope.launch(Dispatchers.IO) {
             // 回复统一挂到线程的顶级评论下（对回复的回复也归到同一线程），
             // 展示与删除都按一层结构处理。
@@ -2515,25 +2657,30 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 current?.id
             }
-            database.addComment(trackId, trimmed, emoji?.takeIf(String::isNotBlank), rootParentId)
-            _trackComments.value = database.commentsForTrack(trackId)
+            database.addComment(trackId, trimmed, emoji?.takeIf(String::isNotBlank), rootParentId, audioHash)
+            _trackComments.value = database.commentsForTrack(trackId, audioHash)
         }
     }
 
     fun deleteComment(trackId: String, commentId: Long) {
+        val audioHash = _tracks.value.firstOrNull { it.id == trackId }?.audioHash
+            ?: _playerState.value.currentTrack?.takeIf { it.id == trackId }?.audioHash
         viewModelScope.launch(Dispatchers.IO) {
             database.deleteComment(commentId)
-            _trackComments.value = database.commentsForTrack(trackId)
+            _trackComments.value = database.commentsForTrack(trackId, audioHash)
         }
     }
 
     fun addMusicClip(trackId: String, type: String, tag: String, startMs: Long, endMs: Long) {
         val start = startMs.coerceAtLeast(0L)
         val end = endMs.coerceAtLeast(start)
-        val trackTitle = _tracks.value.firstOrNull { it.id == trackId }?.title.orEmpty()
+        val matchedTrack = _tracks.value.firstOrNull { it.id == trackId }
+        val trackTitle = matchedTrack?.title.orEmpty()
+        val id = java.util.UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
         musicClipStore.upsert(
             MusicClip(
-                id = java.util.UUID.randomUUID().toString(),
+                id = id,
                 trackId = trackId,
                 // 名称按「歌曲名 + 起止位置」自动生成
                 name = musicClipDisplayName(trackTitle, start, end),
@@ -2541,7 +2688,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 tag = tag.trim(),
                 startMs = start,
                 endMs = end,
-                createdAtMs = System.currentTimeMillis(),
+                createdAtMs = now,
+                syncUuid = id,
+                audioHash = matchedTrack?.audioHash ?: extractS3AudioHash(trackId),
+                updatedAtMs = now,
             ),
         )
         _musicClips.value = musicClipStore.all()
@@ -3103,10 +3253,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             playbackRestoreAttempted = true
             return
         }
-        val trackIndex = tracks.indexOfFirst { it.id == memory.trackId }
+        val trackIndex = tracks.indexOfFirst { t ->
+            t.id == memory.trackId ||
+                (t.audioHash != null && t.audioHash == extractS3AudioHash(memory.trackId))
+        }
         // 曲库可能还没扫描到这首歌，保留恢复机会，等缓存或重新扫描后再试。
         if (trackIndex < 0) return
 
+        val restoredTrack = tracks[trackIndex]
+        if (restoredTrack.cacheKey != null && S3PlaybackRegistry.isS3CacheKey(restoredTrack.cacheKey)) {
+            viewModelScope.launch(Dispatchers.IO) {
+                S3PlaybackRegistry.findOrLoad(app, restoredTrack.cacheKey)
+            }
+        }
         queueTracks = tracks
         activeController.setMediaItems(
             tracks.map(::toMediaItem),
@@ -3466,8 +3625,62 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             onlineCoverCache[track.id]?.let { _artwork.value = it }
             return
         }
+        val isS3Unlocalized = track.availability != TrackAvailability.LOCAL && !track.audioHash.isNullOrBlank()
+        if (isS3Unlocalized) {
+            val hash = track.audioHash!!
+            artworkJob = viewModelScope.launch {
+                val coverFile = s3SyncEngine.ensureCoverAssetCached(hash)
+                val bytes = coverFile?.takeIf { it.exists() && it.length() > 0L }?.let {
+                    withContext(Dispatchers.IO) { runCatching { it.readBytes() }.getOrNull() }
+                }
+                val bitmap = bytes?.let {
+                    withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                }
+                if (requestId == trackDetailsRequestId) {
+                    _artwork.value = bitmap
+                }
+                bytes?.let { applySessionArtwork(track.id, it) }
+            }
+            lyricsJob = viewModelScope.launch {
+                try {
+                    val lrcFile = s3SyncEngine.ensureLyricAssetCached(hash)
+                    val lyrics = lrcFile?.takeIf { it.exists() && it.length() > 0L }?.let {
+                        withContext(Dispatchers.IO) {
+                            runCatching { LrcParser.parse(it.readText()) }.getOrNull()
+                        }
+                    }
+                    val lyricOffsetMs = withContext(Dispatchers.IO) {
+                        database.getLyricOffset(track.id, hash).coerceIn(
+                            -MAX_LYRIC_OFFSET_MS,
+                            MAX_LYRIC_OFFSET_MS,
+                        )
+                    }
+                    if (requestId != trackDetailsRequestId) return@launch
+                    currentLyrics = lyrics
+                    _lyricOffsetMs.value = lyricOffsetMs
+                    _lyricsState.value = if (lyrics == null) {
+                        LyricsUiState.None
+                    } else {
+                        LyricsUiState.Ready(lyrics.withOffset(-lyricOffsetMs))
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (requestId != trackDetailsRequestId) return@launch
+                    _lyricsState.value = LyricsUiState.Failed(
+                        error.message ?: error.javaClass.simpleName,
+                    )
+                }
+            }
+            return
+        }
         artworkJob = viewModelScope.launch {
             val bytes = readEmbeddedPicture(track)
+                ?: track.audioHash?.let { hash ->
+                    s3SyncEngine.ensureCoverAssetCached(hash)?.takeIf { it.exists() }?.let {
+                        withContext(Dispatchers.IO) { runCatching { it.readBytes() }.getOrNull() }
+                    }
+                }
             val bitmap = bytes?.let {
                 withContext(Dispatchers.Default) {
                     BitmapFactory.decodeByteArray(it, 0, it.size)
@@ -3476,15 +3689,20 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             if (requestId == trackDetailsRequestId) {
                 _artwork.value = bitmap
             }
-            // 同一份封面字节同步给系统媒体控件；applySessionArtwork 内部
-            // 自行校验仍是当前曲目，切歌后到达的旧结果会被丢弃。
             bytes?.let { applySessionArtwork(track.id, it) }
         }
         lyricsJob = viewModelScope.launch {
             try {
                 val lyrics = lyricsRepository.load(track)
+                    ?: track.audioHash?.let { hash ->
+                        s3SyncEngine.ensureLyricAssetCached(hash)?.takeIf { it.exists() }?.let {
+                            withContext(Dispatchers.IO) {
+                                runCatching { LrcParser.parse(it.readText()) }.getOrNull()
+                            }
+                        }
+                    }
                 val lyricOffsetMs = withContext(Dispatchers.IO) {
-                    database.getLyricOffset(track.id).coerceIn(
+                    database.getLyricOffset(track.id, track.audioHash).coerceIn(
                         -MAX_LYRIC_OFFSET_MS,
                         MAX_LYRIC_OFFSET_MS,
                     )
@@ -3567,9 +3785,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun readArtworkThumbnail(track: Track): Bitmap? {
+    private suspend fun readArtworkThumbnail(track: Track): Bitmap? {
+        // 仅云端/未落盘的 S3 曲目绝不用 MediaMetadataRetriever 读远端 URL，直接走本机轻量封面缓存
+        if (track.availability != TrackAvailability.LOCAL && !track.audioHash.isNullOrBlank()) {
+            val file = s3SyncEngine.ensureCoverAssetCached(track.audioHash)
+            val bytes = file?.takeIf { it.exists() && it.length() > 0L }?.let {
+                runCatching { it.readBytes() }.getOrNull()
+            }
+            return bytes?.let { decodeArtwork(it, ARTWORK_THUMBNAIL_SIZE_PX) }
+        }
         val retriever = MediaMetadataRetriever()
-        return try {
+        val embedded = try {
             retriever.setDataSource(app, track.uri)
             retriever.embeddedPicture?.let { bytes ->
                 decodeArtwork(bytes, ARTWORK_THUMBNAIL_SIZE_PX)
@@ -3578,6 +3804,78 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             null
         } finally {
             runCatching { retriever.release() }
+        }
+        if (embedded != null) return embedded
+        return track.audioHash?.let { hash ->
+            S3StoragePaths.coverCacheFile(app, hash)
+                .takeIf { it.exists() && it.length() > 0L }
+                ?.let { runCatching { decodeArtwork(it.readBytes(), ARTWORK_THUMBNAIL_SIZE_PX) }.getOrNull() }
+        }
+    }
+
+    // =========================================================================
+    // S3 云同步对外操作入口
+    // =========================================================================
+
+    fun saveS3Config(config: S3Config) {
+        s3ConfigStore.save(config)
+    }
+
+    fun testS3Connection(config: S3Config) {
+        viewModelScope.launch {
+            s3SyncEngine.testConnection(config)
+        }
+    }
+
+    fun syncS3MetadataNow() {
+        viewModelScope.launch {
+            s3SyncEngine.syncMetadataNow()
+        }
+    }
+
+    fun uploadPendingS3Audio() {
+        s3SyncEngine.startUploadPendingAudio()
+    }
+
+    fun downloadAllMissingS3Audio() {
+        s3SyncEngine.startDownloadAllMissingAudio()
+    }
+
+    fun cancelS3BulkOperations() {
+        s3SyncEngine.cancelBulkOperations()
+    }
+
+    fun cancelS3TrackDownload(audioHash: String) {
+        s3SyncEngine.downloader.cancelDownload(audioHash)
+    }
+
+    fun clearLocalS3Audio(onDone: (Int) -> Unit = {}) {
+        viewModelScope.launch {
+            val count = s3SyncEngine.clearAllLocalS3Audio()
+            onDone(count)
+        }
+    }
+
+    fun deleteTrackLocalOnly(track: Track, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val ok = s3SyncEngine.deleteTrackLocalOnly(track).getOrDefault(false)
+            if (ok && track.uri.scheme == "content") {
+                rescan(showLoading = false, refreshing = true)
+            }
+            onResult(ok)
+        }
+    }
+
+    fun deleteTrackFromCloudAndLocal(track: Track, onResult: (Result<Boolean>) -> Unit = {}) {
+        viewModelScope.launch {
+            val res = s3SyncEngine.deleteTrackFromCloudAndLocal(track)
+            if (res.isSuccess) {
+                removeTrackFromLibrary(track.id)
+                if (track.uri.scheme == "content") {
+                    rescan(showLoading = false, refreshing = true)
+                }
+            }
+            onResult(res)
         }
     }
 
