@@ -33,8 +33,8 @@ android {
         applicationId = "com.qymusic.myapplication"
         minSdk = 24
         targetSdk = 37
-        versionCode = 67
-        versionName = "1.7.19"
+        versionCode = 68
+        versionName = "1.7.20"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -50,7 +50,7 @@ android {
         }
         create("release") {
             if (releaseKeystoreProperties.isNotEmpty()) {
-                storeFile = file(releaseKeystoreProperties.getProperty("storeFile"))
+                storeFile = rootProject.file(releaseKeystoreProperties.getProperty("storeFile"))
                 storePassword = releaseKeystoreProperties.getProperty("storePassword")
                 keyAlias = releaseKeystoreProperties.getProperty("keyAlias")
                 keyPassword = releaseKeystoreProperties.getProperty("keyPassword")
@@ -72,6 +72,16 @@ android {
             optimization {
                 enable = false
             }
+        }
+    }
+
+    // 正式发布同时产出各 ABI 分包和通用包，所有包共用同一发布签名。
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+            isUniversalApk = true
         }
     }
     compileOptions {
